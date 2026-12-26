@@ -1,0 +1,6 @@
+{
+  "name": "Tournament Hero",
+  "description": "A professional tournament and club player management app featuring bracket generation, round-robin scheduling, unique player IDs, multi-criteria filtering, clipboard export, high-resolution match schedule snapshots (PNG), and printable offline checklist sheets.",
+  "requestFramePermissions": ["clipboard-write", "clipboard-read"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
