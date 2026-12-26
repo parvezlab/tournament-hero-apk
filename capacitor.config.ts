@@ -6,8 +6,7 @@ const config: CapacitorConfig = {
   webDir: 'dist',
   backgroundColor: '#0A0A0A',
   server: {
-    url: 'https://ais-pre-sgjahlwpubzyelkxyhubpe-160309078995.asia-southeast1.run.app',
-    cleartext: false,
+    androidScheme: 'https',
   },
 };
 
