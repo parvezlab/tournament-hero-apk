@@ -63,6 +63,7 @@ import {
   Hash,
   Cake,
   AlertTriangle,
+  Smartphone,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { toBlob } from 'html-to-image';
@@ -90,6 +91,9 @@ import firebaseConfig from '../firebase-applet-config.json';
 import { getDocFromServer, doc, setDoc, getDoc, collection, query, where, getDocs, writeBatch, deleteDoc } from 'firebase/firestore';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import { AuthModal } from './AuthModal';
+import { CloudSyncView } from './components/CloudSyncView';
+import { AppUpdateView } from './components/AppUpdateView';
+import { ALLOW_APP_RELOAD_KEY, AUTO_SYNC_STORAGE_KEY } from './appConfig';
 
 // --- Age Calculation Helper ---
 export const calculatePlayerAge = (dobString?: string): { age: number; formatted: string; birthDateFormatted: string } | null => {
@@ -471,7 +475,7 @@ export default function AppWrapper() {
 }
 
 function App() {
-  const [view, setView] = useState<'list' | 'create' | 'detail' | 'players' | 'insights'>(() => (localStorage.getItem('app_view') as any) || 'list');
+  const [view, setView] = useState<'list' | 'create' | 'detail' | 'players' | 'insights' | 'archive' | 'scorecard' | 'sync' | 'updates'>(() => (localStorage.getItem('app_view') as any) || 'list');
   const [selectedId, setSelectedId] = useState<number | null>(() => {
     const id = localStorage.getItem('selected_tournament_id');
     return id ? parseInt(id) : null;
@@ -483,6 +487,12 @@ function App() {
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [quotaExceeded, setQuotaExceeded] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
+  const [autoSyncEnabled, setAutoSyncEnabled] = useState<boolean>(() => {
+    if (typeof window !== 'undefined') {
+      return localStorage.getItem(AUTO_SYNC_STORAGE_KEY) === 'true';
+    }
+    return false;
+  });
   const [dbError, setDbError] = useState<Error | null>(null);
   const [isRepairingDb, setIsRepairingDb] = useState(false);
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
@@ -496,8 +506,13 @@ function App() {
   const [isMobile, setIsMobile] = useState(typeof window !== 'undefined' ? window.innerWidth < 768 : false);
   const [expandedGroups, setExpandedGroups] = useState<{ [key: string]: boolean }>({
     tournaments: true,
-    club: true
+    club: true,
+    system: true
   });
+
+  useEffect(() => {
+    localStorage.setItem(AUTO_SYNC_STORAGE_KEY, String(autoSyncEnabled));
+  }, [autoSyncEnabled]);
 
   useEffect(() => {
     localStorage.setItem('sidebar_expanded', JSON.stringify(isSidebarExpanded));
@@ -523,6 +538,14 @@ function App() {
   useEffect(() => {
     // 1. Prevent accidental window/tab reload or close
     const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      try {
+        if (sessionStorage.getItem(ALLOW_APP_RELOAD_KEY) === '1') {
+          sessionStorage.removeItem(ALLOW_APP_RELOAD_KEY);
+          return;
+        }
+      } catch {
+        // ignore storage errors
+      }
       // In offline mode or active app state, ask user confirmation before leaving/reloading
       e.preventDefault();
       e.returnValue = '';
@@ -802,6 +825,11 @@ function App() {
   };
 
   const syncToCloud = async (isManual = false) => {
+    // Do not auto-start cloud sync on match/player entry unless user enables Auto-Sync
+    if (!isManual && !autoSyncEnabled) {
+      return;
+    }
+
     if (!navigator.onLine) {
       if (isManual) {
         alert("You are offline. Please check your internet connection and try again.");
@@ -860,8 +888,10 @@ function App() {
       }));
 
       if (tournamentsToSync.length === 0 && playersToSync.length === 0 && matchesToSync.length === 0 && preRegisteredToSync.length === 0 && podiumImagesToSync.length === 0 && allDeletions.length === 0) {
+        const now = Date.now();
         setIsSyncing(false);
-        setLastSynced(Date.now());
+        setLastSynced(now);
+        localStorage.setItem('last_synced', now.toString());
         if (isManual) {
           alert('Local database is empty. There is no tournament data to backup.');
         }
@@ -1043,7 +1073,9 @@ function App() {
         throw new Error(`Upload completed with ${failedCount} errors. Last error: ${lastErrorMessage}`);
       }
 
-      setLastSynced(Date.now());
+      const syncedAt = Date.now();
+      setLastSynced(syncedAt);
+      localStorage.setItem('last_synced', syncedAt.toString());
       setQuotaExceeded(false);
       
       if (isManual) {
@@ -1126,6 +1158,24 @@ function App() {
       throw err;
     }
   });
+  const pendingSyncCount = useLiveQuery(async () => {
+    try {
+      const ok = await ensureDbOpen();
+      if (!ok) return 0;
+      const counts = await Promise.all([
+        db.tournaments.filter(t => !t.synced).count(),
+        db.players.filter(p => !p.synced).count(),
+        db.matches.filter(m => !m.synced).count(),
+        db.preRegisteredPlayers.filter(pr => !pr.synced).count(),
+        db.podiumImages.filter(pi => !pi.synced).count(),
+        db.deletions.count(),
+      ]);
+      return counts.reduce((sum, c) => sum + c, 0);
+    } catch (err) {
+      if (isDbRecoveryError(err)) return 0;
+      throw err;
+    }
+  }, []) ?? 0;
 
   useEffect(() => {
     let isMounted = true;
@@ -1377,8 +1427,22 @@ function App() {
                     { id: 'players', label: 'Club Players', icon: Users, action: () => setView('players') },
                     { id: 'insights', label: 'Insights', icon: BarChart3, action: () => setView('insights') },
                   ]
+                },
+                {
+                  id: 'system',
+                  label: 'Sync & App',
+                  icon: Settings,
+                  children: [
+                    { id: 'sync', label: 'Cloud Sync', icon: Cloud, action: () => setView('sync'), badge: pendingSyncCount },
+                    { id: 'updates', label: 'App Update', icon: Smartphone, action: () => setView('updates') },
+                  ]
                 }
-              ];
+              ] as Array<{
+                id: string;
+                label: string;
+                icon: any;
+                children: Array<{ id: string; label: string; icon: any; action: () => void; badge?: number }>;
+              }>;
 
               if (isSidebarExpanded) {
                 return (
@@ -1466,9 +1530,14 @@ function App() {
                                         )}
                                       >
                                         <child.icon size={13} className={isActive ? "text-[#F27D26]" : "text-[#8E9299]"} />
-                                        <span className="text-[10.5px] uppercase tracking-wider truncate">
+                                        <span className="text-[10.5px] uppercase tracking-wider truncate flex-1">
                                           {child.label}
                                         </span>
+                                        {typeof child.badge === 'number' && child.badge > 0 && (
+                                          <span className="px-1.5 py-0.5 rounded bg-[#F27D26]/20 text-[#F27D26] text-[9px] font-black font-mono leading-none shrink-0">
+                                            {child.badge > 99 ? '99+' : child.badge}
+                                          </span>
+                                        )}
                                       </button>
                                     </div>
                                   );
@@ -1509,9 +1578,12 @@ function App() {
                           title={child.label}
                         >
                           <child.icon size={18} className={cn("shrink-0", isActive ? "text-[#F27D26]" : "text-[#8E9299] group-hover:text-white")} />
+                          {typeof child.badge === 'number' && child.badge > 0 && (
+                            <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[#F27D26]" />
+                          )}
                           
                           <div className="absolute left-full ml-4 px-2.5 py-1.5 bg-[#1C1D21] text-white text-[10px] font-bold rounded-lg border border-[#2A2B2F] shadow-xl opacity-0 group-hover:opacity-100 pointer-events-none transition-opacity whitespace-nowrap z-50">
-                            {child.label}
+                            {child.label}{typeof child.badge === 'number' && child.badge > 0 ? ` (${child.badge})` : ''}
                           </div>
                         </button>
                       );
@@ -1653,61 +1725,18 @@ function App() {
               <Menu size={24} />
             </button>
             
-            <div className="flex-1 flex items-center justify-between">
-              <div className="flex items-center gap-4">
-                <h2 className="hidden sm:block text-xs font-black text-[#8E9299] uppercase tracking-[0.3em]">
+            <div className="flex-1 flex items-center justify-between min-w-0">
+              <div className="flex items-center gap-4 min-w-0">
+                <h2 className="text-[10px] sm:text-xs font-black text-[#8E9299] uppercase tracking-[0.22em] sm:tracking-[0.3em] truncate">
                   {view === 'list' ? 'Tournament Dashboard' : 
                    view === 'players' ? 'Club Player Management' : 
                    view === 'insights' ? 'Performance Insights' : 
                    view === 'create' ? 'Create New Event' : 
                    view === 'scorecard' ? 'Match Scorecards Print' : 
-                   view === 'archive' ? 'Saved Standings History' : 'Tournament Details'}
+                   view === 'archive' ? 'Saved Standings History' : 
+                   view === 'sync' ? 'Cloud Sync & Backup' : 
+                   view === 'updates' ? 'App Update Center' : 'Tournament Details'}
                 </h2>
-              </div>
-
-              <div className="flex items-center gap-2 sm:gap-4">
-                <div className="flex items-center gap-1 sm:gap-2">
-                  {user ? (
-                    <>
-                      <button 
-                        onClick={() => setShowFullSyncConfirm(true)}
-                        disabled={isSyncing}
-                        className="flex items-center gap-2 p-2 text-[#8E9299] hover:text-[#F27D26] hover:bg-[#F27D26]/10 rounded-lg transition-all disabled:opacity-50 group px-3"
-                        title="Force Repair / Full Re-download"
-                      >
-                        <RefreshCw size={18} className={isSyncing ? 'animate-spin' : 'group-hover:rotate-180 transition-transform duration-500'} />
-                        <span className="hidden lg:inline text-[9px] font-black uppercase tracking-widest whitespace-nowrap">Reset & Pull</span>
-                      </button>
-                      <button 
-                        onClick={() => syncFromCloud(user!)} 
-                        disabled={isSyncing}
-                        className="flex items-center gap-2 p-2 text-[#8E9299] hover:text-[#F27D26] hover:bg-[#F27D26]/10 rounded-lg transition-all disabled:opacity-50 group px-3"
-                        title="Download latest data from Cloud"
-                      >
-                        <Download size={18} className="group-hover:-translate-y-0.5 transition-transform" />
-                        <span className="hidden lg:inline text-[9px] font-black uppercase tracking-widest whitespace-nowrap">Download Cloud</span>
-                      </button>
-                      <button 
-                        onClick={() => syncToCloud(true)} 
-                        disabled={isSyncing}
-                        className="flex items-center gap-2 p-2 text-[#F27D26] bg-[#F27D26]/5 border border-[#F27D26]/20 hover:bg-[#F27D26]/10 rounded-lg transition-all disabled:opacity-50 group px-4"
-                        title="Upload local changes to Cloud"
-                      >
-                        <Cloud size={18} className={isSyncing ? 'animate-pulse' : 'group-hover:scale-110 transition-transform'} />
-                        <span className="hidden md:inline text-[10px] font-black uppercase tracking-[0.2em] whitespace-nowrap">Upload to Cloud</span>
-                      </button>
-                    </>
-                  ) : (
-                    <button 
-                      onClick={handleLogin}
-                      className="flex items-center gap-2 p-2 text-[#8E9299] hover:text-[#F27D26] hover:bg-[#F27D26]/10 rounded-lg transition-all group px-3 border border-dashed border-[#2A2B2F] hover:border-[#F27D26]/30"
-                      title="Login to Enable Cloud Sync"
-                    >
-                      <CloudOff size={18} className="group-hover:scale-110 transition-transform" />
-                      <span className="text-[10px] font-black uppercase tracking-widest text-[#F27D26]">Login to Sync</span>
-                    </button>
-                  )}
-                </div>
               </div>
             </div>
           </header>
@@ -1920,6 +1949,49 @@ function App() {
               exit={{ opacity: 0, x: -20 }}
             >
               <PhysicalScorecardPrintView />
+            </motion.div>
+          )}
+
+          {view === 'sync' && (
+            <motion.div 
+              key="sync"
+              initial={{ opacity: 0, x: 20 }}
+              animate={{ opacity: 1, x: 0 }}
+              exit={{ opacity: 0, x: -20 }}
+            >
+              <CloudSyncView
+                user={user}
+                isOnline={isOnline}
+                isSyncing={isSyncing}
+                lastSynced={lastSynced}
+                syncError={syncError}
+                quotaExceeded={quotaExceeded}
+                autoSyncEnabled={autoSyncEnabled}
+                onToggleAutoSync={setAutoSyncEnabled}
+                onUpload={() => syncToCloud(true)}
+                onDownload={() => user && syncFromCloud(user, true)}
+                onFullSync={() => setShowFullSyncConfirm(true)}
+                onLogin={handleLogin}
+                onLogout={handleLogout}
+                onDismissError={() => setSyncError(null)}
+                onAfterDbRepair={async () => {
+                  if (user && navigator.onLine) {
+                    await syncFromCloud(user, false);
+                  }
+                }}
+                showConfirm={showConfirm}
+              />
+            </motion.div>
+          )}
+
+          {view === 'updates' && (
+            <motion.div 
+              key="updates"
+              initial={{ opacity: 0, x: 20 }}
+              animate={{ opacity: 1, x: 0 }}
+              exit={{ opacity: 0, x: -20 }}
+            >
+              <AppUpdateView user={user} onLogin={handleLogin} />
             </motion.div>
           )}
         </AnimatePresence>
