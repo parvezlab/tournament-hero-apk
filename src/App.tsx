@@ -65,6 +65,7 @@ import {
   Cake,
   AlertTriangle,
   Smartphone,
+  Radio,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { toBlob } from 'html-to-image';
@@ -95,6 +96,11 @@ import { AuthModal } from './AuthModal';
 import { CloudSyncView } from './components/CloudSyncView';
 import { AppUpdateView } from './components/AppUpdateView';
 import { StandingsView } from './components/StandingsView';
+import { OperationsView } from './components/OperationsView';
+import { LiveScorerModal } from './components/LiveScorerModal';
+import { CommandPalette } from './components/CommandPalette';
+import { SavedStandingsArchiveView } from './components/SavedStandingsArchiveView';
+import { archiveTournamentToDb, sanitizeSavedStandingForFirestore } from './lib/archiveBuilder';
 import { PartnershipSynergySection, computePartnerships, loadPartnershipRankingMode } from './components/PartnershipSynergySection';
 import {
   triggerBlobDownload,
@@ -511,6 +517,7 @@ function App() {
   const [dbError, setDbError] = useState<Error | null>(null);
   const [isRepairingDb, setIsRepairingDb] = useState(false);
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
+  const [isCommandOpen, setIsCommandOpen] = useState(false);
   const [isSidebarExpanded, setIsSidebarExpanded] = useState(() => {
     if (typeof window !== 'undefined') {
       const saved = localStorage.getItem('sidebar_expanded');
@@ -524,6 +531,17 @@ function App() {
     club: true,
     system: true
   });
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setIsCommandOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   useEffect(() => {
     localStorage.setItem(AUTO_SYNC_STORAGE_KEY, String(autoSyncEnabled));
@@ -688,12 +706,13 @@ function App() {
 
     try {
       // 1. Fetch all collections with individual retries
-      const [tSnap, pSnap, mSnap, prSnap, piSnap] = await Promise.all([
+      const [tSnap, pSnap, mSnap, prSnap, piSnap, ssSnap] = await Promise.all([
         fetchCollection('tournaments'),
         fetchCollection('players'),
         fetchCollection('matches'),
         fetchCollection('preRegisteredPlayers'),
-        fetchCollection('podiumImages')
+        fetchCollection('podiumImages'),
+        fetchCollection('savedStandings')
       ]);
 
       const parseNumericId = (rawId: string): number | null => {
@@ -742,7 +761,13 @@ function App() {
         return id === null ? null : { ...data, id, synced: true } as PodiumImage;
       }).filter((pi): pi is PodiumImage => pi !== null);
 
-      console.log(`Pulled from cloud: ${cloudTournaments.length} tournaments, ${cloudPlayers.length} players, ${cloudMatches.length} matches, ${cloudPreRegistered.length} club players, ${cloudPodiumImages.length} images`);
+      const cloudSavedStandings = ssSnap.docs.map(d => {
+        const data = d.data();
+        const id = parseNumericId(d.id);
+        return id === null ? null : { ...data, id, synced: true } as SavedStanding;
+      }).filter((s): s is SavedStanding => s !== null);
+
+      console.log(`Pulled from cloud: ${cloudTournaments.length} tournaments, ${cloudPlayers.length} players, ${cloudMatches.length} matches, ${cloudPreRegistered.length} club players, ${cloudPodiumImages.length} images, ${cloudSavedStandings.length} archives`);
 
       // 2 & 3. Filter local pending deletions and apply cloud state to Dexie with automatic reopen/retry
       await withDbRetry(async () => {
@@ -758,14 +783,16 @@ function App() {
         const filteredMatches = cloudMatches.filter(m => !deletedMap['matches']?.has(m.id!));
         const filteredPreRegistered = cloudPreRegistered.filter(pr => !deletedMap['preRegisteredPlayers']?.has(pr.id!));
         const filteredPodiumImages = cloudPodiumImages.filter(pi => !deletedMap['podiumImages']?.has(pi.id!));
+        const filteredSavedStandings = cloudSavedStandings.filter(s => !deletedMap['savedStandings']?.has(s.id!));
 
-        await db.transaction('rw', [db.tournaments, db.players, db.matches, db.preRegisteredPlayers, db.podiumImages], async () => {
+        await db.transaction('rw', [db.tournaments, db.players, db.matches, db.preRegisteredPlayers, db.podiumImages, db.savedStandings], async () => {
           // Upsert cloud data
           if (filteredTournaments.length > 0) await db.tournaments.bulkPut(filteredTournaments);
           if (filteredPlayers.length > 0) await db.players.bulkPut(filteredPlayers);
           if (filteredMatches.length > 0) await db.matches.bulkPut(filteredMatches);
           if (filteredPreRegistered.length > 0) await db.preRegisteredPlayers.bulkPut(filteredPreRegistered);
           if (filteredPodiumImages.length > 0) await db.podiumImages.bulkPut(filteredPodiumImages);
+          if (filteredSavedStandings.length > 0) await db.savedStandings.bulkPut(filteredSavedStandings);
           
           // Handle remote deletions (items in local synced:true but not in cloud)
           // This ensures local DB matches cloud state for everything marked 'synced'
@@ -797,6 +824,12 @@ function App() {
           const localSyncedPI = await db.podiumImages.filter(pi => !!pi.synced).toArray();
           for (const pi of localSyncedPI) {
             if (!cloudPIIds.has(pi.id)) await db.podiumImages.delete(pi.id!);
+          }
+
+          const cloudSSIds = new Set(cloudSavedStandings.map(s => s.id));
+          const localSyncedSS = await db.savedStandings.filter(s => !!s.synced).toArray();
+          for (const s of localSyncedSS) {
+            if (!cloudSSIds.has(s.id)) await db.savedStandings.delete(s.id!);
           }
         });
       });
@@ -882,6 +915,7 @@ function App() {
         matchesToSync,
         preRegisteredToSync,
         podiumImagesToSync,
+        savedStandingsToSync,
         allDeletions
       } = await withDbRetry(async () => ({
         tournamentsToSync: isManual
@@ -899,10 +933,13 @@ function App() {
         podiumImagesToSync: isManual
           ? await db.podiumImages.toArray()
           : await db.podiumImages.filter(pi => !pi.synced).toArray(),
+        savedStandingsToSync: isManual
+          ? await db.savedStandings.toArray()
+          : await db.savedStandings.filter(s => !s.synced).toArray(),
         allDeletions: await db.deletions.toArray()
       }));
 
-      if (tournamentsToSync.length === 0 && playersToSync.length === 0 && matchesToSync.length === 0 && preRegisteredToSync.length === 0 && podiumImagesToSync.length === 0 && allDeletions.length === 0) {
+      if (tournamentsToSync.length === 0 && playersToSync.length === 0 && matchesToSync.length === 0 && preRegisteredToSync.length === 0 && podiumImagesToSync.length === 0 && savedStandingsToSync.length === 0 && allDeletions.length === 0) {
         const now = Date.now();
         setIsSyncing(false);
         setLastSynced(now);
@@ -1026,6 +1063,17 @@ function App() {
         });
       }
 
+      // Sync Saved Standings Archives
+      for (const ss of savedStandingsToSync) {
+        operations.push({
+          type: 'set',
+          doc: doc(firestore, 'users', user.uid, 'savedStandings', ss.id!.toString()),
+          dexieId: ss.id!,
+          collection: 'savedStandings',
+          data: cleanDataForFirestore(sanitizeSavedStandingForFirestore(ss, user.uid, syncTime))
+        });
+      }
+
       // 3. Process operations in chunks
       const CHUNK_SIZE = 100; // Smaller chunks for better reliability
       let failedCount = 0;
@@ -1047,7 +1095,7 @@ function App() {
 
           // After batch success, update local DB
           await withDbRetry(() =>
-            db.transaction('rw', [db.tournaments, db.players, db.matches, db.preRegisteredPlayers, db.podiumImages, db.deletions], async () => {
+            db.transaction('rw', [db.tournaments, db.players, db.matches, db.preRegisteredPlayers, db.podiumImages, db.savedStandings, db.deletions], async () => {
               for (const op of chunk) {
                 if (op.type === 'set') {
                   await (db as any)[op.collection].update(op.dexieId, { synced: true });
@@ -1183,6 +1231,7 @@ function App() {
         db.matches.filter(m => !m.synced).count(),
         db.preRegisteredPlayers.filter(pr => !pr.synced).count(),
         db.podiumImages.filter(pi => !pi.synced).count(),
+        db.savedStandings.filter(s => !s.synced).count(),
         db.deletions.count(),
       ]);
       return counts.reduce((sum, c) => sum + c, 0);
@@ -1740,7 +1789,7 @@ function App() {
               <Menu size={24} />
             </button>
             
-            <div className="flex-1 flex items-center justify-between min-w-0">
+            <div className="flex-1 flex items-center justify-between min-w-0 gap-3">
               <div className="flex items-center gap-4 min-w-0">
                 <h2 className="text-[10px] sm:text-xs font-black text-[#8E9299] uppercase tracking-[0.22em] sm:tracking-[0.3em] truncate">
                   {view === 'list' ? 'Tournament Dashboard' : 
@@ -1753,8 +1802,34 @@ function App() {
                    view === 'updates' ? 'App Update Center' : 'Tournament Details'}
                 </h2>
               </div>
+              <button
+                onClick={() => setIsCommandOpen(true)}
+                className="h-9 px-3 rounded-xl bg-[#151619] hover:bg-[#1E1F25] border border-[#2A2B2F] text-[#8E9299] hover:text-white flex items-center gap-2 text-xs transition-colors shrink-0"
+                title="Quick search & jump (Ctrl+K)"
+              >
+                <Search size={14} className="text-[#F27D26]" />
+                <span className="hidden sm:inline font-medium">Quick Jump</span>
+                <kbd className="hidden md:inline px-1.5 py-0.5 rounded bg-[#0A0A0D] border border-[#2A2B2F] text-[9px] font-mono text-[#8E9299]">
+                  Ctrl K
+                </kbd>
+              </button>
             </div>
           </header>
+
+          <CommandPalette
+            isOpen={isCommandOpen}
+            onClose={() => setIsCommandOpen(false)}
+            tournaments={tournaments || []}
+            onSelectTournament={(tid) => {
+              setSelectedId(tid);
+              setView('detail');
+            }}
+            onNavigate={(nextView) => {
+              if (nextView === 'list') setSelectedId(null);
+              setView(nextView);
+            }}
+            onTriggerSync={user ? () => syncToCloud(true) : undefined}
+          />
 
           <ConfirmModal 
             isOpen={modal.isOpen}
@@ -1952,7 +2027,12 @@ function App() {
               animate={{ opacity: 1, x: 0 }}
               exit={{ opacity: 0, x: -20 }}
             >
-              <SavedStandingsView showConfirm={showConfirm} />
+              <SavedStandingsArchiveView
+                showConfirm={showConfirm}
+                isLoggedIn={Boolean(user)}
+                isSyncing={isSyncing}
+                onSyncNow={() => syncToCloud(true)}
+              />
             </motion.div>
           )}
 
@@ -2893,61 +2973,23 @@ function PodiumView({ tournament, players, matches }: { tournament: Tournament; 
 
   const handleSaveToHistory = async () => {
     try {
-      if (allStats.length === 0) {
-        alert("আর্কাইভ করার জন্য কোন standings পাওয়া যায়নি।");
-        return;
-      }
-      
-      const confirmSave = window.confirm(`আপনি কি "${tournament.name}" এর standings আর্কাইভে সেভ করতে চান?`);
-      if (!confirmSave) return;
-      
-      const existing = await db.savedStandings
-        .where('tournamentName')
-        .equals(tournament.name)
-        .first();
-        
-      if (existing) {
-        const overwrite = window.confirm(`"${tournament.name}" নামে ইতিমধ্যে আর্কাইভে standings সংরক্ষিত আছে। আপনি কি এটি আপডেট (overwrite) করতে চান?`);
-        if (!overwrite) return;
-        
-        await db.savedStandings.update(existing.id!, {
-          completedAt: Date.now(),
-          standings: allStats.map((stat, idx) => ({
-            rank: idx + 1,
-            name: stat.name,
-            score: stat.score,
-            winRate: stat.winRate,
-            maxStreak: stat.maxStreak,
-            pointsDiff: stat.pointsDiff,
-            group: clubInfo[stat.name.toLowerCase()]?.group
-          })),
-          lastUpdated: Date.now()
-        });
-        alert("standings সফলভাবে আপডেট করা হয়েছে!");
+      if (!tournament.id || allStats.length === 0) {
+        showPodiumToast("আর্কাইভ করার জন্য কোনো standings পাওয়া যায়নি।");
         return;
       }
 
-      await db.savedStandings.add({
-        tournamentName: tournament.name,
-        sport: tournament.sport,
-        type: tournament.type,
-        completedAt: Date.now(),
-        standings: allStats.map((stat, idx) => ({
-          rank: idx + 1,
-          name: stat.name,
-          score: stat.score,
-          winRate: stat.winRate,
-          maxStreak: stat.maxStreak,
-          pointsDiff: stat.pointsDiff,
-          group: clubInfo[stat.name.toLowerCase()]?.group
-        })),
-        notes: `${tournament.name} standings আর্কাইভে সেভ করা হয়েছে। তারিখ: ${new Date().toLocaleDateString()}`,
-        lastUpdated: Date.now()
+      const result = await archiveTournamentToDb(tournament.id, {
+        preferUpdateExisting: true,
       });
-      alert("standings সফলভাবে আর্কাইভে সেভ করা হয়েছে!");
+
+      showPodiumToast(
+        result.updated
+          ? "সম্পূর্ণ স্ট্যান্ডিংস, জুটি ও ম্যাচ হিস্ট্রি আপডেট হয়েছে (Cloud Sync pending)!"
+          : "সম্পূর্ণ স্ট্যান্ডিংস, জুটি ও ম্যাচ হিস্ট্রি আর্কাইভে সেভ হয়েছে (Cloud Sync pending)!"
+      );
     } catch (err) {
       console.error("Historical record saving error:", err);
-      alert("স্ট্যান্ডিংস সেভ করতে ব্যর্থ হয়েছে।");
+      showPodiumToast("স্ট্যান্ডিংস সেভ করতে ব্যর্থ হয়েছে।");
     }
   };
   
@@ -5801,7 +5843,7 @@ function HeroCard({ player, index, image, clubPlayer, onImageUpload, onImageRemo
 }
 
 function TournamentDetail({ id, onBack, user, syncToCloud, showConfirm }: { id: number; onBack: () => void; user: User | null; syncToCloud: (isManual?: boolean) => void; showConfirm: any }) {
-  const [activeTab, setActiveTab] = useState<'players' | 'matches' | 'standings' | 'stats' | 'quick-entry' | 'podium' | 'rules'>('players');
+  const [activeTab, setActiveTab] = useState<'players' | 'control' | 'matches' | 'standings' | 'stats' | 'quick-entry' | 'podium' | 'rules'>('players');
   const [isEditing, setIsEditing] = useState(false);
   const [selectedPlayerId, setSelectedPlayerId] = useState<number | null>(null);
   const tournament = useLiveQuery(() => tournamentService.getTournament(id));
@@ -5918,16 +5960,50 @@ function TournamentDetail({ id, onBack, user, syncToCloud, showConfirm }: { id: 
     );
   };
 
-  const handleDeleteTournament = () => {
-    showConfirm(
-      'Delete Tournament',
-      'Are you sure you want to delete this tournament and all its data? This action cannot be undone.',
-      async () => {
-        await tournamentService.deleteTournament(id);
-        onBack();
-      },
-      'danger'
-    );
+  const [isSafeDeleteOpen, setIsSafeDeleteOpen] = useState(false);
+  const [isArchivingDelete, setIsArchivingDelete] = useState(false);
+  const [existingArchiveTime, setExistingArchiveTime] = useState<number | null>(null);
+
+  const handleDeleteTournament = async () => {
+    try {
+      const existing = tournament
+        ? await db.savedStandings
+            .filter(s => s.sourceTournamentId === id || s.tournamentName === tournament.name)
+            .first()
+        : undefined;
+      setExistingArchiveTime(existing?.completedAt || existing?.lastUpdated || null);
+    } catch {
+      setExistingArchiveTime(null);
+    }
+    setIsSafeDeleteOpen(true);
+  };
+
+  const handleArchiveAndDelete = async () => {
+    if (isArchivingDelete) return;
+    setIsArchivingDelete(true);
+    try {
+      await archiveTournamentToDb(id, { preferUpdateExisting: true });
+      await tournamentService.deleteTournament(id);
+      setIsSafeDeleteOpen(false);
+      syncToCloud();
+      onBack();
+    } catch (err) {
+      console.error('Archive & delete error:', err);
+      setIsArchivingDelete(false);
+    }
+  };
+
+  const handleForceDeleteWithoutArchive = async () => {
+    if (isArchivingDelete) return;
+    setIsArchivingDelete(true);
+    try {
+      await tournamentService.deleteTournament(id);
+      setIsSafeDeleteOpen(false);
+      syncToCloud();
+      onBack();
+    } finally {
+      setIsArchivingDelete(false);
+    }
   };
 
   const handleExportExcel = () => {
@@ -6138,14 +6214,51 @@ function TournamentDetail({ id, onBack, user, syncToCloud, showConfirm }: { id: 
             </>
           )}
           {tournament.status === 'active' && (
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
               <Button variant="secondary" onClick={handleResetTournament} className="h-11 px-4 border-red-500/20 hover:bg-red-500/10 text-red-400">
                 <RefreshCw size={18} /> RESET BRACKET
+              </Button>
+              {(matches?.length || 0) > 0 && matches?.every(m => m.status === 'completed') && (
+                <Button
+                  variant="secondary"
+                  onClick={() => showConfirm(
+                    'Complete Tournament',
+                    'Mark this tournament as Completed? You can reopen it anytime.',
+                    async () => {
+                      await tournamentService.updateTournament(id, { status: 'completed' });
+                      syncToCloud();
+                    },
+                    'primary'
+                  )}
+                  className="h-11 px-4 border-emerald-500/30 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300"
+                >
+                  <CheckCircle2 size={18} /> FINISH EVENT
+                </Button>
+              )}
+              <Button onClick={() => setActiveTab('control')} variant="secondary" className="h-11 px-4 border-[#F27D26]/30 text-[#F27D26] hover:bg-[#F27D26]/10">
+                <Radio size={18} /> CONTROL DESK
               </Button>
               <Button onClick={() => setIsQuickEntryOpen(true)} className="h-11 px-8 shadow-xl shadow-[#F27D26]/30">
                 <Zap size={18} fill="currentColor" /> QUICK ENTRY
               </Button>
             </div>
+          )}
+          {tournament.status === 'completed' && (
+            <Button
+              variant="secondary"
+              onClick={() => showConfirm(
+                'Reopen Tournament',
+                'Reopen this event to edit scores or run additional matches?',
+                async () => {
+                  await tournamentService.updateTournament(id, { status: 'active' });
+                  syncToCloud();
+                },
+                'primary'
+              )}
+              className="h-11 px-5 border-amber-500/30 text-amber-300 hover:bg-amber-500/10"
+            >
+              <RefreshCw size={16} /> REOPEN EVENT
+            </Button>
           )}
           <div className="flex gap-2">
             <Button 
@@ -6202,6 +6315,91 @@ function TournamentDetail({ id, onBack, user, syncToCloud, showConfirm }: { id: 
         )}
       </AnimatePresence>
 
+      {/* Standing Save Warning Modal: Always warn before deleting a tournament, allow ignoring */}
+      {isSafeDeleteOpen && (
+        <div
+          className="fixed inset-0 z-[130] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm no-print"
+          onClick={() => !isArchivingDelete && setIsSafeDeleteOpen(false)}
+        >
+          <div className="max-w-md w-full" onClick={(e) => e.stopPropagation()}>
+          <Card
+            className={cn(
+              "w-full p-6 space-y-5 bg-[#141519]",
+              existingArchiveTime ? "border-emerald-500/40" : "border-amber-500/50"
+            )}
+          >
+            <div className="flex items-start gap-3">
+              <div className={cn(
+                "w-11 h-11 rounded-xl border flex items-center justify-center shrink-0",
+                existingArchiveTime
+                  ? "bg-emerald-500/15 border-emerald-500/30 text-emerald-400"
+                  : "bg-amber-500/15 border-amber-500/40 text-amber-400"
+              )}>
+                {existingArchiveTime ? <CheckCircle2 size={22} /> : <AlertTriangle size={22} />}
+              </div>
+              <div>
+                <h2 className="text-lg font-black uppercase italic text-white leading-tight">
+                  {existingArchiveTime ? 'Delete Tournament?' : 'Warning: Save Standings First!'}
+                </h2>
+                <p className="text-xs text-[#8E9299] mt-1 leading-relaxed">
+                  {existingArchiveTime ? (
+                    <>
+                      <strong className="text-white">&ldquo;{tournament.name}&rdquo;</strong> এর স্ট্যান্ডিং ইতিমধ্যে{' '}
+                      <strong className="text-emerald-400">
+                        {format(existingArchiveTime, 'MMM dd, yyyy')}
+                      </strong>{' '}
+                      তারিখে Saved Standings-এ সংরক্ষিত আছে। ডিলিট করার আগে কি সর্বশেষ আপডেটটি আবার সেভ করবেন?
+                    </>
+                  ) : (
+                    <>
+                      <strong className="text-white">&ldquo;{tournament.name}&rdquo;</strong> এর স্ট্যান্ডিং এখনো{' '}
+                      <strong className="text-amber-300">Saved Standings</strong>-এ সেভ করা হয়নি।
+                      {(matches || []).filter(m => m.status === 'completed').length > 0 && (
+                        <> এতে <strong className="text-[#F27D26]">{(matches || []).filter(m => m.status === 'completed').length}টি সম্পন্ন ম্যাচ</strong> আছে।</>
+                      )}{' '}
+                      ডিলিট করলে এই টুর্নামেন্টের সব ডেটা মুছে যাবে—চাইলে আগে সেভ করে নিতে পারেন অথবা ওয়ার্নিং ইগনোর করে সরাসরি ডিলিট করতে পারেন।
+                    </>
+                  )}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-2">
+              <button
+                type="button"
+                disabled={isArchivingDelete}
+                onClick={handleArchiveAndDelete}
+                className="w-full h-11 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2 shadow-lg shadow-emerald-600/20 disabled:opacity-50"
+              >
+                <CheckCircle2 size={16} />
+                {isArchivingDelete
+                  ? 'Saving & Deleting...'
+                  : existingArchiveTime
+                  ? 'Update Saved Standing & Delete'
+                  : 'Save Standings & Delete (Recommended)'}
+              </button>
+              <button
+                type="button"
+                disabled={isArchivingDelete}
+                onClick={handleForceDeleteWithoutArchive}
+                className="w-full h-10 rounded-xl bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 text-red-300 text-xs font-black uppercase tracking-wider disabled:opacity-50"
+              >
+                {existingArchiveTime ? 'Delete Tournament Now' : 'Ignore Warning & Delete'}
+              </button>
+              <button
+                type="button"
+                disabled={isArchivingDelete}
+                onClick={() => setIsSafeDeleteOpen(false)}
+                className="w-full h-9 rounded-xl bg-[#2A2B2F] hover:bg-[#3A3B40] text-zinc-200 text-xs font-bold disabled:opacity-50"
+              >
+                Cancel
+              </button>
+            </div>
+          </Card>
+          </div>
+        </div>
+      )}
+
       {/* Offline Guide Banner */}
       <Card className="bg-[#F27D26]/10 border-[#F27D26]/30 p-3">
         <div className="flex items-start gap-3">
@@ -6221,6 +6419,7 @@ function TournamentDetail({ id, onBack, user, syncToCloud, showConfirm }: { id: 
       <div className="flex bg-[#151619] p-1 rounded-2xl border border-[#2A2B2F] overflow-x-auto no-scrollbar no-print snap-x snap-mandatory">
         {[
           { id: 'players', label: 'Players', icon: Users },
+          { id: 'control', label: 'Control Desk', icon: Radio },
           { id: 'podium', label: 'Podium', icon: Star },
           { id: 'quick-entry', label: 'Quick Entry', icon: Edit2 },
           { id: 'matches', label: 'Matches', icon: List },
@@ -6380,6 +6579,16 @@ function TournamentDetail({ id, onBack, user, syncToCloud, showConfirm }: { id: 
               )}
             </div>
           </div>
+        )}
+
+        {activeTab === 'control' && (
+          <OperationsView
+            tournament={tournament!}
+            players={players || []}
+            matches={matches || []}
+            syncToCloud={syncToCloud}
+            showConfirm={showConfirm}
+          />
         )}
 
         {activeTab === 'podium' && (
@@ -8530,6 +8739,7 @@ interface MatchRowProps {
 
 const MatchRow: React.FC<MatchRowProps> = ({ match, p1Name, p2Name, user, syncToCloud, showConfirm, isSwapped, bestOf }) => {
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [isLiveOpen, setIsLiveOpen] = useState(false);
   
   const handleSaveScore = async (finalSets: { s1: number; s2: number }[], playedAt?: number) => {
     await tournamentService.updateMatchScore(match.id!, finalSets, playedAt);
@@ -8636,6 +8846,15 @@ const MatchRow: React.FC<MatchRowProps> = ({ match, p1Name, p2Name, user, syncTo
         </td>
         <td className="px-4 py-2 text-right">
           <div className="flex items-center justify-end gap-2">
+            {match.status === 'pending' && displayP1Id && displayP2Id && (
+              <button
+                onClick={() => setIsLiveOpen(true)}
+                className="px-2 py-0.5 rounded bg-[#F27D26]/15 border border-[#F27D26]/40 text-[9px] font-mono font-black text-[#F27D26] hover:bg-[#F27D26] hover:text-white uppercase tracking-widest transition-colors flex items-center gap-1"
+                title="Open Live Court Scoreboard & Timer"
+              >
+                <Radio size={9} /> Live
+              </button>
+            )}
             <button 
               onClick={() => setIsModalOpen(true)}
               className="text-[9px] font-mono text-[#F27D26] hover:underline uppercase tracking-widest"
@@ -8687,6 +8906,16 @@ const MatchRow: React.FC<MatchRowProps> = ({ match, p1Name, p2Name, user, syncTo
         isSwapped={isSwapped}
         onSave={handleSaveScore}
       />
+      <LiveScorerModal
+        isOpen={isLiveOpen}
+        onClose={() => setIsLiveOpen(false)}
+        match={match}
+        p1Name={p1Name}
+        p2Name={p2Name}
+        bestOf={bestOf}
+        isSwappedInitial={Boolean(isSwapped)}
+        onSave={handleSaveScore}
+      />
     </>
   );
 };
@@ -8704,6 +8933,7 @@ interface MatchCardProps {
 
 const MatchCard: React.FC<MatchCardProps> = ({ match, p1Name, p2Name, user, syncToCloud, showConfirm, isSwapped, bestOf }) => {
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [isLiveOpen, setIsLiveOpen] = useState(false);
 
   const handleSaveScore = async (finalSets: { s1: number; s2: number }[], playedAt?: number) => {
     await tournamentService.updateMatchScore(match.id!, finalSets, playedAt);
@@ -8865,6 +9095,15 @@ const MatchCard: React.FC<MatchCardProps> = ({ match, p1Name, p2Name, user, sync
             )}
           </div>
           <div className="flex items-center gap-3">
+            {match.status === 'pending' && displayP1Id && displayP2Id && (
+              <button
+                onClick={() => setIsLiveOpen(true)}
+                className="px-2.5 py-1 rounded-lg bg-[#F27D26]/15 border border-[#F27D26]/40 text-[9px] font-black uppercase tracking-widest text-[#F27D26] hover:bg-[#F27D26] hover:text-white transition-all flex items-center gap-1"
+                title="Open Live Court Scoreboard & Timer"
+              >
+                <Radio size={10} /> Live Score
+              </button>
+            )}
             <button 
               onClick={() => setIsModalOpen(true)}
               className="text-[9px] font-black uppercase tracking-widest text-[#F27D26] hover:underline transition-all"
@@ -8882,6 +9121,16 @@ const MatchCard: React.FC<MatchCardProps> = ({ match, p1Name, p2Name, user, sync
         p2Name={p2Name}
         bestOf={bestOf}
         isSwapped={isSwapped}
+        onSave={handleSaveScore}
+      />
+      <LiveScorerModal
+        isOpen={isLiveOpen}
+        onClose={() => setIsLiveOpen(false)}
+        match={match}
+        p1Name={p1Name}
+        p2Name={p2Name}
+        bestOf={bestOf}
+        isSwappedInitial={Boolean(isSwapped)}
         onSave={handleSaveScore}
       />
     </>
@@ -8904,10 +9153,6 @@ function StatisticsView({ tournamentId }: { tournamentId: number }) {
   const clutch = [...stats.playerStats].sort((a, b) => b.clutchFactor - a.clutchFactor)[0];
 
   const handlePrint = () => {
-    const isInIframe = window.self !== window.top;
-    if (isInIframe) {
-      alert("Print might be blocked in the preview. If nothing happens, please use the 'OPEN IN NEW TAB' button.");
-    }
     window.focus();
     window.print();
   };

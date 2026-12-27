@@ -79,6 +79,61 @@ export interface StandingPlayer {
   maxStreak: number;
   pointsDiff: number;
   group?: string;
+  playerId?: string;
+  played?: number;
+  wins?: number;
+  losses?: number;
+  draws?: number;
+  forfeitLosses?: number;
+  setsWon?: number;
+  setsLost?: number;
+  rallyFor?: number;
+  rallyAgainst?: number;
+  rallyDiff?: number;
+  rallyRatio?: number;
+  avgRpd?: number;
+  streak?: string;
+  form?: string;
+  rankBasis?: string;
+}
+
+export interface SavedStandingDuo {
+  rank: number;
+  p1Name: string;
+  p2Name: string;
+  played: number;
+  wins: number;
+  losses: number;
+  draws: number;
+  winRate: number;
+  setsWon: number;
+  setsLost: number;
+  setDiff: number;
+  rallyFor: number;
+  rallyAgainst: number;
+  rallyDiff: number;
+  avgRpd: number;
+  synergyScore: number;
+  rankBasis?: string;
+}
+
+export interface SavedStandingMatch {
+  round: number;
+  matchOrder: number;
+  p1: string;
+  p2: string;
+  score1: number;
+  score2: number;
+  sets?: string;
+  winner?: string;
+  isForfeit?: boolean;
+  playedAt?: number;
+}
+
+export interface SavedStandingAward {
+  label: string;
+  value: string;
+  sub: string;
 }
 
 export interface SavedStanding {
@@ -90,12 +145,40 @@ export interface SavedStanding {
   standings: StandingPlayer[];
   notes?: string;
   lastUpdated?: number;
+  uid?: string;
+  synced?: boolean;
+  // Detailed archival snapshot (preserved after tournament deletion)
+  bestOf?: number;
+  sourceTournamentId?: number;
+  sourceCreatedAt?: number;
+  totalPlayers?: number;
+  totalMatches?: number;
+  completedMatches?: number;
+  totalRallyPoints?: number;
+  avgRallyPerMatch?: number;
+  champion?: string;
+  runnerUp?: string;
+  thirdPlace?: string;
+  scoringRule?: {
+    pointsPerWin?: number;
+    pointsPerLoss?: number;
+    pointsPerDraw?: number;
+    pointsPerForfeit?: number;
+    pointCalculationMode?: 'fixed_match' | 'sets_won';
+    pointsPerSetWon?: number;
+    winBonusPoints?: number;
+    tieBreakerRule?: 'h2h_first' | 'rally_diff_first';
+  };
+  tags?: string[];
+  duos?: SavedStandingDuo[];
+  matchHistory?: SavedStandingMatch[];
+  awards?: SavedStandingAward[];
 }
 
 export interface Deletion {
   id?: number;
   targetId: number;
-  collection: 'tournaments' | 'players' | 'matches' | 'preRegisteredPlayers' | 'podiumImages';
+  collection: 'tournaments' | 'players' | 'matches' | 'preRegisteredPlayers' | 'podiumImages' | 'savedStandings';
   timestamp: number;
 }
 
@@ -120,6 +203,21 @@ export class TournamentDB extends Dexie {
 
   constructor() {
     super('TournamentDB');
+    this.version(16).stores({
+      tournaments: '++id, name, sport, type, status, createdAt, lastUpdated, synced',
+      players: '++id, tournamentId, clubPlayerId, name, lastUpdated, synced',
+      matches: '++id, tournamentId, player1Id, player2Id, round, status, isStarted, lastUpdated, synced',
+      preRegisteredPlayers: '++id, playerId, name, sport, group, *tags, class, dob, lastUpdated, synced',
+      deletions: '++id, targetId, collection, timestamp',
+      podiumImages: '++id, tournamentId, playerId, lastUpdated, synced',
+      savedStandings: '++id, tournamentName, sport, type, completedAt, lastUpdated, synced'
+    }).upgrade(async tx => {
+      const now = Date.now();
+      await tx.table('savedStandings').toCollection().modify(s => {
+        if (s.synced === undefined) s.synced = false;
+        if (!s.lastUpdated) s.lastUpdated = s.completedAt || now;
+      });
+    });
     this.version(15).stores({
       tournaments: '++id, name, sport, type, status, createdAt, lastUpdated, synced',
       players: '++id, tournamentId, clubPlayerId, name, lastUpdated, synced',

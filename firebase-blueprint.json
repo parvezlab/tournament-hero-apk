@@ -8,7 +8,7 @@
         "id": { "type": "number", "description": "Local Dexie ID" },
         "name": { "type": "string", "description": "Name of the tournament" },
         "sport": { "type": "string", "description": "Type of sport" },
-        "type": { "type": "string", "enum": ["single_elimination", "round_robin"] },
+        "type": { "type": "string", "enum": ["single_elimination", "round_robin", "american_doubles"] },
         "status": { "type": "string", "enum": ["draft", "active", "completed"] },
         "bestOf": { "type": "number", "description": "Match format (best of X)" },
         "createdAt": { "type": "number", "description": "Creation timestamp" },
@@ -49,6 +49,26 @@
         "uid": { "type": "string", "description": "Owner UID" }
       },
       "required": ["tournamentId", "round", "matchOrder", "status", "uid"]
+    },
+    "SavedStanding": {
+      "title": "SavedStanding",
+      "description": "Permanent archived snapshot of a tournament's final standings, partnerships, awards, and compact match ledger.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "number", "description": "Local Dexie ID" },
+        "tournamentName": { "type": "string", "maxLength": 150, "description": "Archived tournament name" },
+        "sport": { "type": "string", "maxLength": 80, "description": "Sport name" },
+        "type": { "type": "string", "enum": ["single_elimination", "round_robin", "american_doubles"] },
+        "completedAt": { "type": "number", "description": "Archive/completion timestamp" },
+        "standings": { "type": "array", "description": "Ranked player statistics snapshot (max 250)" },
+        "duos": { "type": "array", "description": "American Doubles best partnership snapshot (max 150)" },
+        "matchHistory": { "type": "array", "description": "Compact text match ledger (max 300)" },
+        "awards": { "type": "array", "description": "Special awards snapshot" },
+        "notes": { "type": "string", "maxLength": 2000, "description": "Optional archive notes" },
+        "lastUpdated": { "type": "number", "description": "Last modification timestamp" },
+        "uid": { "type": "string", "description": "Owner UID" }
+      },
+      "required": ["tournamentName", "sport", "type", "completedAt", "standings", "uid"]
     }
   },
   "firestore": {
@@ -63,6 +83,10 @@
     "/users/{userId}/matches/{matchId}": {
       "schema": "Match",
       "description": "User's matches"
+    },
+    "/users/{userId}/savedStandings/{standingId}": {
+      "schema": "SavedStanding",
+      "description": "User's permanent archived tournament standings and history"
     }
   }
 }

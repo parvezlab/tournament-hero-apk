@@ -122,6 +122,21 @@ service cloud.firestore {
         data.uid == request.auth.uid;
     }
 
+    function isValidSavedStanding(data) {
+      return hasRequiredFields(['tournamentName', 'sport', 'type', 'completedAt', 'standings', 'uid']) &&
+        isValidString('tournamentName', 1, 150) &&
+        isValidString('sport', 1, 80) &&
+        data.type in ['single_elimination', 'round_robin', 'american_doubles'] &&
+        data.completedAt is number &&
+        data.standings is list &&
+        data.standings.size() <= 250 &&
+        (!('duos' in data) || (data.duos is list && data.duos.size() <= 150)) &&
+        (!('matchHistory' in data) || (data.matchHistory is list && data.matchHistory.size() <= 300)) &&
+        (!('awards' in data) || (data.awards is list && data.awards.size() <= 20)) &&
+        (!('notes' in data) || data.notes == null || (data.notes is string && data.notes.size() <= 2000)) &&
+        data.uid == request.auth.uid;
+    }
+
     // ===============================================================
     // Rules
     // ===============================================================
@@ -161,6 +176,13 @@ service cloud.firestore {
         allow read: if isOwner(userId) || isAdmin();
         allow create: if isOwner(userId) && isValidPodiumImage(request.resource.data) && uidUnchanged();
         allow update: if isOwner(userId) && isValidPodiumImage(request.resource.data) && uidNotModified();
+        allow delete: if isOwner(userId) || isAdmin();
+      }
+
+      match /savedStandings/{standingId} {
+        allow read: if isOwner(userId) || isAdmin();
+        allow create: if isOwner(userId) && isValidSavedStanding(request.resource.data) && uidUnchanged();
+        allow update: if isOwner(userId) && isValidSavedStanding(request.resource.data) && uidNotModified();
         allow delete: if isOwner(userId) || isAdmin();
       }
     }

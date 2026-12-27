@@ -21,6 +21,7 @@ import {
   Users,
   Swords,
   Image as ImageIcon,
+  History,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import { db, ensureDbOpen, isDbRecoveryError, repairLocalDatabase } from '../db';
@@ -56,6 +57,7 @@ interface PendingBreakdown {
   matches: number;
   clubPlayers: number;
   podiumImages: number;
+  savedStandings: number;
   deletions: number;
   total: number;
 }
@@ -66,6 +68,7 @@ const EMPTY_BREAKDOWN: PendingBreakdown = {
   matches: 0,
   clubPlayers: 0,
   podiumImages: 0,
+  savedStandings: 0,
   deletions: 0,
   total: 0,
 };
@@ -94,17 +97,18 @@ export const CloudSyncView: React.FC<CloudSyncViewProps> = ({
     try {
       const ok = await ensureDbOpen();
       if (!ok) return EMPTY_BREAKDOWN;
-      const [tournaments, players, matches, clubPlayers, podiumImages, deletions] =
+      const [tournaments, players, matches, clubPlayers, podiumImages, savedStandings, deletions] =
         await Promise.all([
           db.tournaments.filter((t) => !t.synced).count(),
           db.players.filter((p) => !p.synced).count(),
           db.matches.filter((m) => !m.synced).count(),
           db.preRegisteredPlayers.filter((pr) => !pr.synced).count(),
           db.podiumImages.filter((pi) => !pi.synced).count(),
+          db.savedStandings.filter((s) => !s.synced).count(),
           db.deletions.count(),
         ]);
-      const total = tournaments + players + matches + clubPlayers + podiumImages + deletions;
-      return { tournaments, players, matches, clubPlayers, podiumImages, deletions, total };
+      const total = tournaments + players + matches + clubPlayers + podiumImages + savedStandings + deletions;
+      return { tournaments, players, matches, clubPlayers, podiumImages, savedStandings, deletions, total };
     } catch (err) {
       if (isDbRecoveryError(err)) return EMPTY_BREAKDOWN;
       throw err;
@@ -117,6 +121,7 @@ export const CloudSyncView: React.FC<CloudSyncViewProps> = ({
     { label: 'Matches', value: pending.matches, icon: Swords },
     { label: 'Club Roster', value: pending.clubPlayers, icon: Database },
     { label: 'Images', value: pending.podiumImages, icon: ImageIcon },
+    { label: 'Archives', value: pending.savedStandings, icon: History },
     { label: 'Deletions', value: pending.deletions, icon: Trash2 },
   ];
 
