@@ -139,6 +139,121 @@ input::-webkit-inner-spin-button {
   ::-webkit-scrollbar {
     display: none;
   }
+
+  /* Dedicated unclipped landscape sheet for Tournament Standings */
+  .standings-screen-only {
+    display: none !important;
+  }
+
+  .standings-print-sheet,
+  .standings-print-sheet * {
+    visibility: visible !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+    color-adjust: exact !important;
+  }
+
+  .standings-print-sheet {
+    display: block !important;
+    page: standings-landscape;
+    position: absolute !important;
+    left: 0 !important;
+    top: 0 !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    overflow: visible !important;
+    background: #FFFFFF !important;
+    color: #0F172A !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  .standings-print-sheet table {
+    width: 100% !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
+    border-collapse: collapse !important;
+    table-layout: auto !important;
+    font-size: 9.5px !important;
+  }
+
+  .standings-print-sheet th,
+  .standings-print-sheet td {
+    padding: 4px 5px !important;
+    border: 1px solid #CBD5E1 !important;
+    color: #0F172A !important;
+    word-break: break-word !important;
+  }
+
+  .standings-print-sheet thead th {
+    background-color: #F1F5F9 !important;
+    border-bottom: 1.5px solid #0F172A !important;
+    font-weight: 800 !important;
+  }
+
+  .standings-print-sheet tr {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+
+  .print-area,
+  .print-area .overflow-x-auto {
+    overflow: visible !important;
+  }
+}
+
+@page standings-landscape {
+  size: A4 landscape;
+  margin: 7mm 8mm;
+}
+
+@page podium-a4 {
+  size: A4 portrait;
+  margin: 0;
+}
+
+.standings-print-sheet,
+.podium-a4-print-sheet {
+  display: none;
+}
+
+@media print {
+  body.printing-podium-a4 .print-area,
+  body.printing-podium-a4 .print-area * {
+    visibility: hidden !important;
+  }
+
+  body.printing-podium-a4 .podium-a4-print-sheet,
+  body.printing-podium-a4 .podium-a4-print-sheet * {
+    visibility: visible !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+    color-adjust: exact !important;
+  }
+
+  body.printing-podium-a4 .podium-a4-print-sheet {
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    page: podium-a4;
+    position: fixed !important;
+    inset: 0 !important;
+    width: 210mm !important;
+    height: 297mm !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #FFFFFF !important;
+    overflow: hidden !important;
+  }
+
+  body.printing-podium-a4 .podium-a4-print-sheet img {
+    width: 210mm !important;
+    height: 297mm !important;
+    object-fit: contain !important;
+    display: block !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
 }
 
 /* --- High-Polished UI Adjustments for Perfect Screen Fit & Response --- */

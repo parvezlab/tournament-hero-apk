@@ -224,68 +224,286 @@ export const tournamentService = {
   },
 
   async generateAmericanDoubles(tournamentId: number, players: Player[]) {
-    const shuffled = [...players].sort(() => Math.random() - 0.5);
-    const n = shuffled.length;
+    // Keep logical entry order (e.g., A, B, C, D) so rotations read clearly and predictably
+    const ordered = [...players];
+    const n = ordered.length;
     if (n < 4) {
       throw new Error("American Doubles format requires at least 4 individual players.");
     }
 
-    // Generate all unique pairs
-    const pairs: { p1: Player; p2: Player; key: string }[] = [];
+    // Exact canonical cycle for 4 players (A, B, C, D):
+    // R1: A+B vs C+D | R2: A+C vs B+D | R3: A+D vs B+C
+    // Every player partners with every other player once (6/6 unique pairs, 3 matches each).
+    if (n === 4) {
+      const [A, B, C, D] = ordered;
+      const canonical4: [Player, Player, Player, Player][] = [
+        [A, B, C, D],
+        [A, C, B, D],
+        [A, D, B, C],
+      ];
+      for (let idx = 0; idx < canonical4.length; idx++) {
+        const [p1, p1Partner, p2, p2Partner] = canonical4[idx];
+        await db.matches.add({
+          tournamentId,
+          player1Id: p1.id!,
+          player1PartnerId: p1Partner.id!,
+          player2Id: p2.id!,
+          player2PartnerId: p2Partner.id!,
+          score1: 0,
+          score2: 0,
+          winnerId: null,
+          round: idx + 1,
+          matchOrder: idx,
+          status: 'pending',
+          lastUpdated: Date.now(),
+          synced: false,
+        });
+      }
+      return;
+    }
+
+    // Exact canonical cycle for 5 players (A, B, C, D, E):
+    // All 10 unique pairs play exactly once, 1 player rests per round (4 matches each).
+    if (n === 5) {
+      const [A, B, C, D, E] = ordered;
+      const canonical5: [Player, Player, Player, Player][] = [
+        [A, B, C, D], // E rests
+        [A, C, D, E], // B rests
+        [A, D, B, E], // C rests
+        [A, E, B, C], // D rests
+        [B, D, C, E], // A rests
+      ];
+      for (let idx = 0; idx < canonical5.length; idx++) {
+        const [p1, p1Partner, p2, p2Partner] = canonical5[idx];
+        await db.matches.add({
+          tournamentId,
+          player1Id: p1.id!,
+          player1PartnerId: p1Partner.id!,
+          player2Id: p2.id!,
+          player2PartnerId: p2Partner.id!,
+          score1: 0,
+          score2: 0,
+          winnerId: null,
+          round: idx + 1,
+          matchOrder: idx,
+          status: 'pending',
+          lastUpdated: Date.now(),
+          synced: false,
+        });
+      }
+      return;
+    }
+
+    type PairItem = { p1: Player; p2: Player; key: string };
+    const pairs: PairItem[] = [];
     for (let i = 0; i < n; i++) {
       for (let j = i + 1; j < n; j++) {
         pairs.push({
-          p1: shuffled[i],
-          p2: shuffled[j],
-          key: `${shuffled[i].id}-${shuffled[j].id}`
+          p1: ordered[i],
+          p2: ordered[j],
+          key: `${ordered[i].id}-${ordered[j].id}`,
         });
       }
     }
 
-    // Pair up non-overlapping pairs into matches
-    const matchesToCreate: { t1: [Player, Player]; t2: [Player, Player] }[] = [];
-    const usedPairKeys = new Set<string>();
+    const totalPairs = pairs.length;
+    const isDisjoint = (a: PairItem, b: PairItem) =>
+      a.p1.id !== b.p1.id &&
+      a.p1.id !== b.p2.id &&
+      a.p2.id !== b.p1.id &&
+      a.p2.id !== b.p2.id;
 
-    for (let i = 0; i < pairs.length; i++) {
-      const pair1 = pairs[i];
-      if (usedPairKeys.has(pair1.key)) continue;
+    // Precompute disjoint pair adjacency lists for fast matching
+    const disjointAdj: number[][] = pairs.map((a, idxA) => {
+      const list: number[] = [];
+      for (let idxB = 0; idxB < totalPairs; idxB++) {
+        if (idxA !== idxB && isDisjoint(a, pairs[idxB])) {
+          list.push(idxB);
+        }
+      }
+      return list;
+    });
 
-      let foundPair2Index = -1;
-      for (let j = i + 1; j < pairs.length; j++) {
-        const pair2 = pairs[j];
-        if (usedPairKeys.has(pair2.key)) continue;
+    // Maximum disjoint matching of all unique pairs so every pair plays exactly once.
+    // When C(n,2) is even (n=8,9,12,13,...), theoretical max leaves 0 leftover pairs.
+    // When C(n,2) is odd (n=6,7,10,11,...), theoretical max leaves 1 leftover pair.
+    const targetDisjointMatches = Math.floor(totalPairs / 2);
+    const maxAttempts = n <= 12 ? 80 : 25;
+    let bestMatching: [number, number][] = [];
+    let bestUsed = new Set<number>();
 
-        const p1Ids = new Set([pair1.p1.id, pair1.p2.id]);
-        if (!p1Ids.has(pair2.p1.id) && !p1Ids.has(pair2.p2.id)) {
-          foundPair2Index = j;
-          break;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      const used = new Set<number>();
+      const matching: [number, number][] = [];
+
+      while (true) {
+        let chosenA = -1;
+        let minDeg = Infinity;
+        let tiesA: number[] = [];
+
+        for (let i = 0; i < totalPairs; i++) {
+          if (used.has(i)) continue;
+          let deg = 0;
+          const adj = disjointAdj[i];
+          for (let k = 0; k < adj.length; k++) {
+            if (!used.has(adj[k])) deg++;
+          }
+          if (deg === 0) continue;
+          if (deg < minDeg) {
+            minDeg = deg;
+            tiesA = [i];
+          } else if (deg === minDeg) {
+            tiesA.push(i);
+          }
+        }
+
+        if (tiesA.length === 0) break;
+        chosenA = tiesA[Math.floor(Math.random() * tiesA.length)];
+
+        // Pick a disjoint partner pair for chosenA, favoring the most constrained one
+        let minDegB = Infinity;
+        let tiesB: number[] = [];
+        for (const candB of disjointAdj[chosenA]) {
+          if (used.has(candB)) continue;
+          let degB = 0;
+          const adjB = disjointAdj[candB];
+          for (let k = 0; k < adjB.length; k++) {
+            if (!used.has(adjB[k])) degB++;
+          }
+          if (degB < minDegB) {
+            minDegB = degB;
+            tiesB = [candB];
+          } else if (degB === minDegB) {
+            tiesB.push(candB);
+          }
+        }
+
+        if (tiesB.length === 0) break;
+        const chosenB = tiesB[Math.floor(Math.random() * tiesB.length)];
+
+        used.add(chosenA);
+        used.add(chosenB);
+        matching.push([chosenA, chosenB]);
+      }
+
+      if (matching.length > bestMatching.length) {
+        bestMatching = matching;
+        bestUsed = used;
+      }
+      if (bestMatching.length === targetDisjointMatches) break;
+    }
+
+    const matchesRaw: [number, number][] = [...bestMatching];
+    const pairUseCount = new Map<number, number>();
+    const playerMatchCount = new Map<number, number>();
+    const matchupKeys = new Set<string>();
+
+    const recordMatch = (a: number, b: number) => {
+      pairUseCount.set(a, (pairUseCount.get(a) || 0) + 1);
+      pairUseCount.set(b, (pairUseCount.get(b) || 0) + 1);
+      const pa = pairs[a];
+      const pb = pairs[b];
+      [pa.p1.id!, pa.p2.id!, pb.p1.id!, pb.p2.id!].forEach(pid => {
+        playerMatchCount.set(pid, (playerMatchCount.get(pid) || 0) + 1);
+      });
+      const k1 = `${Math.min(a, b)}:${Math.max(a, b)}`;
+      matchupKeys.add(k1);
+    };
+
+    for (const [a, b] of matchesRaw) {
+      recordMatch(a, b);
+    }
+
+    // Cover any leftover pair(s) (e.g., 1 leftover when C(n,2) is odd like n=6 or n=7)
+    // so EVERY player is guaranteed to partner up with EVERY other player at least once.
+    const leftovers: number[] = [];
+    for (let i = 0; i < totalPairs; i++) {
+      if (!bestUsed.has(i)) leftovers.push(i);
+    }
+
+    for (const lp of leftovers) {
+      if ((pairUseCount.get(lp) || 0) > 0) continue;
+
+      const candidates = disjointAdj[lp].filter(op => {
+        const mk = `${Math.min(lp, op)}:${Math.max(lp, op)}`;
+        return !matchupKeys.has(mk);
+      });
+
+      if (candidates.length === 0) continue;
+
+      candidates.sort((opA, opB) => {
+        const useDiff = (pairUseCount.get(opA) || 0) - (pairUseCount.get(opB) || 0);
+        if (useDiff !== 0) return useDiff;
+        const loadA =
+          (playerMatchCount.get(pairs[opA].p1.id!) || 0) +
+          (playerMatchCount.get(pairs[opA].p2.id!) || 0);
+        const loadB =
+          (playerMatchCount.get(pairs[opB].p1.id!) || 0) +
+          (playerMatchCount.get(pairs[opB].p2.id!) || 0);
+        if (loadA !== loadB) return loadA - loadB;
+        return Math.random() - 0.5;
+      });
+
+      const chosenOp = candidates[0];
+      matchesRaw.push([lp, chosenOp]);
+      recordMatch(lp, chosenOp);
+    }
+
+    // Order matches across rounds so players are not double-booked in the same round
+    // and total matches played stay evenly paced.
+    const matchesPerRound = Math.max(1, Math.floor(n / 4));
+    const remaining = [...matchesRaw];
+    const scheduled: [number, number][] = [];
+    const totalScheduledByPlayer = new Map<number, number>();
+    let currentRoundPlayers = new Set<number>();
+
+    while (remaining.length > 0) {
+      if (scheduled.length % matchesPerRound === 0) {
+        currentRoundPlayers = new Set<number>();
+      }
+
+      let bestIdx = 0;
+      let bestScore = Infinity;
+
+      for (let i = 0; i < remaining.length; i++) {
+        const [a, b] = remaining[i];
+        const pids = [pairs[a].p1.id!, pairs[a].p2.id!, pairs[b].p1.id!, pairs[b].p2.id!];
+        const roundConflicts = pids.reduce(
+          (acc, pid) => acc + (currentRoundPlayers.has(pid) ? 1 : 0),
+          0
+        );
+        const loadSum = pids.reduce(
+          (acc, pid) => acc + (totalScheduledByPlayer.get(pid) || 0),
+          0
+        );
+        const score = roundConflicts * 100 + loadSum + Math.random() * 0.5;
+        if (score < bestScore) {
+          bestScore = score;
+          bestIdx = i;
         }
       }
 
-      if (foundPair2Index !== -1) {
-        const pair2 = pairs[foundPair2Index];
-        usedPairKeys.add(pair1.key);
-        usedPairKeys.add(pair2.key);
-
-        matchesToCreate.push({
-          t1: [pair1.p1, pair1.p2],
-          t2: [pair2.p1, pair2.p2]
-        });
-      }
+      const [nextMatch] = remaining.splice(bestIdx, 1);
+      scheduled.push(nextMatch);
+      const [a, b] = nextMatch;
+      [pairs[a].p1.id!, pairs[a].p2.id!, pairs[b].p1.id!, pairs[b].p2.id!].forEach(pid => {
+        currentRoundPlayers.add(pid);
+        totalScheduledByPlayer.set(pid, (totalScheduledByPlayer.get(pid) || 0) + 1);
+      });
     }
 
-    const matchesPerRound = Math.max(1, Math.floor(n / 4));
-
-    for (let idx = 0; idx < matchesToCreate.length; idx++) {
-      const m = matchesToCreate[idx];
+    for (let idx = 0; idx < scheduled.length; idx++) {
+      const [a, b] = scheduled[idx];
+      const pair1 = pairs[a];
+      const pair2 = pairs[b];
       const currentRound = Math.floor(idx / matchesPerRound) + 1;
 
       await db.matches.add({
         tournamentId,
-        player1Id: m.t1[0].id!,
-        player1PartnerId: m.t1[1].id!,
-        player2Id: m.t2[0].id!,
-        player2PartnerId: m.t2[1].id!,
+        player1Id: pair1.p1.id!,
+        player1PartnerId: pair1.p2.id!,
+        player2Id: pair2.p1.id!,
+        player2PartnerId: pair2.p2.id!,
         score1: 0,
         score2: 0,
         winnerId: null,
@@ -293,7 +511,7 @@ export const tournamentService = {
         matchOrder: idx,
         status: 'pending',
         lastUpdated: Date.now(),
-        synced: false
+        synced: false,
       });
     }
   },

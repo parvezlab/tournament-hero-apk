@@ -42,6 +42,7 @@ import {
   CheckSquare,
   Medal,
   Camera,
+  Eye,
   Share2,
   Swords,
   Target,
@@ -93,6 +94,20 @@ import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebas
 import { AuthModal } from './AuthModal';
 import { CloudSyncView } from './components/CloudSyncView';
 import { AppUpdateView } from './components/AppUpdateView';
+import { StandingsView } from './components/StandingsView';
+import { PartnershipSynergySection, computePartnerships, loadPartnershipRankingMode } from './components/PartnershipSynergySection';
+import {
+  triggerBlobDownload,
+  type PodiumPosterAward,
+  type PodiumPosterDoublesSection,
+} from './lib/standingsExport';
+import {
+  PODIUM_TEMPLATES,
+  loadSavedPodiumTemplate,
+  renderPodiumTemplatePosterBlob,
+  savePodiumTemplate,
+  type PodiumTemplateId,
+} from './lib/podiumTemplates';
 import { ALLOW_APP_RELOAD_KEY, AUTO_SYNC_STORAGE_KEY } from './appConfig';
 
 // --- Age Calculation Helper ---
@@ -2086,7 +2101,7 @@ function CreateForm({ onSubmit, onCancel }: { onSubmit: (data: any) => void; onC
             <Sparkles size={14} /> আমেরিকান ডাবলস ফরম্যাট (American Doubles Mode)
           </div>
           <p className="text-[11px] text-[#8E9299] leading-relaxed">
-            খেলোয়াড়রা এককভাবে এন্ট্রি দেবেন। সিস্টেম স্বয়ংক্রিয়ভাবে প্রতি রাউন্ডে ভিন্ন ভিন্ন পার্টনার ও প্রতিপক্ষের সাথে ডাবলস ম্যাচ তৈরি করবে। টুর্নামেন্ট শেষে পয়েন্ট টেবিল ও পার্টনারশিপ কেমিস্ট্রি মেট্রিক্স এর মাধ্যমে সেরা ডাবলস জুটি নির্বাচন করা যাবে।
+            খেলোয়াড়রা এককভাবে এন্ট্রি দেবেন। সিস্টেম স্বয়ংক্রিয়ভাবে এমনভাবে ম্যাচ সাজাবে যাতে সকল খেলোয়াড় সবার সাথে একবার করে জোড়া হয়ে খেলে (বিজোড় জুটির ক্ষেত্রে শুধু ১টি অতিরিক্ত ব্যালেন্সড ম্যাচ যোগ হবে)। শেষে অফিসিয়াল পারফরম্যান্স অনুযায়ী সেরা ২টি ডাবলস জুটি চিহ্নিত করা হবে।
           </p>
         </div>
       )}
@@ -2377,7 +2392,7 @@ function EditForm({ tournament, onSubmit, onCancel }: { tournament: Tournament; 
             <Sparkles size={14} /> আমেরিকান ডাবলস ফরম্যাট (American Doubles Mode)
           </div>
           <p className="text-[11px] text-[#8E9299] leading-relaxed">
-            খেলোয়াড়রা এককভাবে এন্ট্রি দেবেন। সিস্টেম স্বয়ংক্রিয়ভাবে প্রতি রাউন্ডে ভিন্ন ভিন্ন পার্টনার ও প্রতিপক্ষের সাথে ডাবলস ম্যাচ তৈরি করবে। টুর্নামেন্ট শেষে পয়েন্ট টেবিল ও পার্টনারশিপ কেমিস্ট্রি মেট্রিক্স এর মাধ্যমে সেরা ডাবলস জুটি নির্বাচন করা যাবে।
+            খেলোয়াড়রা এককভাবে এন্ট্রি দেবেন। সিস্টেম স্বয়ংক্রিয়ভাবে এমনভাবে ম্যাচ সাজাবে যাতে সকল খেলোয়াড় সবার সাথে একবার করে জোড়া হয়ে খেলে (বিজোড় জুটির ক্ষেত্রে শুধু ১টি অতিরিক্ত ব্যালেন্সড ম্যাচ যোগ হবে)। শেষে অফিসিয়াল পারফরম্যান্স অনুযায়ী সেরা ২টি ডাবলস জুটি চিহ্নিত করা হবে।
           </p>
         </div>
       )}
@@ -2778,6 +2793,17 @@ function PodiumView({ tournament, players, matches }: { tournament: Tournament; 
   const [viewMode, setViewMode] = useState<'podium' | 'versus' | 'cards'>('podium');
   const [selectedCardPlayerId, setSelectedCardPlayerId] = useState<number | null>(null);
   const [themeMode, setThemeMode] = useState<'epic' | 'print'>('epic');
+  const [posterTemplate, setPosterTemplate] = useState<PodiumTemplateId>(() => loadSavedPodiumTemplate());
+  const [podiumDisplayMode, setPodiumDisplayMode] = useState<'poster' | 'interactive'>('poster');
+  const [livePosterState, setLivePosterState] = useState<{
+    url: string;
+    blob: Blob;
+    fileName: string;
+    width: number;
+    height: number;
+  } | null>(null);
+  const [isLivePosterLoading, setIsLivePosterLoading] = useState(false);
+  const [a4PrintUrl, setA4PrintUrl] = useState<string | null>(null);
   const [topCount, setTopCount] = useState(3);
   const [isCustom, setIsCustom] = useState(false);
   const [customInput, setCustomInput] = useState('3');
@@ -2785,11 +2811,82 @@ function PodiumView({ tournament, players, matches }: { tournament: Tournament; 
   const [vsP2, setVsP2] = useState<string>('all');
   const podiumRef = useRef<HTMLDivElement>(null);
   const [isCapturing, setIsCapturing] = useState(false);
+  const [podiumToast, setPodiumToast] = useState<string | null>(null);
+  const [podiumPreview, setPodiumPreview] = useState<{
+    url: string;
+    blob: Blob;
+    fileName: string;
+    width: number;
+    height: number;
+    theme: 'epic' | 'print';
+    template: PodiumTemplateId;
+  } | null>(null);
   const [cropState, setCropState] = useState<{
     isOpen: boolean;
     image: string;
     playerId: number;
   }>({ isOpen: false, image: '', playerId: 0 });
+
+  // Session-only temporary overrides for printing & poster export (NEVER persisted to DB/localStorage)
+  const HIDE_PHOTO_SENTINEL = '__NONE__';
+  const [overrideTournamentName, setOverrideTournamentName] = useState<string | null>(null);
+  const [overridePlayerNames, setOverridePlayerNames] = useState<Record<number, string>>({});
+  const [overridePlayerImages, setOverridePlayerImages] = useState<Record<number, string>>({});
+  const [showPrintEditModal, setShowPrintEditModal] = useState(false);
+
+  useEffect(() => {
+    setOverrideTournamentName(null);
+    setOverridePlayerNames({});
+    setOverridePlayerImages({});
+    setShowPrintEditModal(false);
+  }, [tournament.id]);
+
+  useEffect(() => {
+    return () => {
+      if (podiumPreview?.url) URL.revokeObjectURL(podiumPreview.url);
+    };
+  }, [podiumPreview?.url]);
+
+  useEffect(() => {
+    return () => {
+      if (livePosterState?.url) URL.revokeObjectURL(livePosterState.url);
+    };
+  }, [livePosterState?.url]);
+
+  const handleSelectTemplate = (id: PodiumTemplateId) => {
+    setPosterTemplate(id);
+    savePodiumTemplate(id);
+    setPodiumDisplayMode('poster');
+  };
+
+  const showPodiumToast = (msg: string) => {
+    setPodiumToast(msg);
+    window.setTimeout(() => setPodiumToast(prev => (prev === msg ? null : prev)), 3200);
+  };
+
+  const getAdaptiveNameClass = (name: string, kind: 'pedestal' | 'award' | 'summary' | 'hero') => {
+    const len = (name || '').trim().length;
+    if (kind === 'pedestal') {
+      if (len > 28) return 'text-[10.5px] md:text-xs leading-tight break-words';
+      if (len > 20) return 'text-xs md:text-[13px] leading-tight break-words';
+      if (len > 14) return 'text-[13px] md:text-[15px] leading-tight break-words';
+      return 'text-base md:text-lg leading-tight break-words';
+    }
+    if (kind === 'award') {
+      if (len > 30) return 'text-[11px] sm:text-xs leading-snug break-words';
+      if (len > 20) return 'text-xs sm:text-sm leading-snug break-words';
+      return 'text-sm sm:text-base leading-snug break-words';
+    }
+    if (kind === 'hero') {
+      if (len > 26) return 'text-lg sm:text-xl leading-tight break-words';
+      if (len > 18) return 'text-xl sm:text-2xl leading-tight break-words';
+      return 'text-2xl sm:text-3xl leading-none break-words';
+    }
+    // summary
+    if (len > 26) return 'text-base sm:text-lg leading-tight break-words';
+    if (len > 18) return 'text-lg sm:text-xl leading-tight break-words';
+    return 'text-2xl sm:text-3xl leading-tight break-words';
+  };
 
   const dbImages = useLiveQuery(() => tournamentService.getPodiumImages(tournament.id!), [tournament.id]);
   const preRegisteredPlayers = useLiveQuery(() => tournamentService.getPreRegisteredPlayers());
@@ -2870,6 +2967,68 @@ function PodiumView({ tournament, players, matches }: { tournament: Tournament; 
     return record;
   }, [preRegisteredPlayers]);
 
+  const displayTournamentName = useMemo(() => {
+    if (overrideTournamentName !== null && overrideTournamentName.trim().length > 0) {
+      return overrideTournamentName.trim();
+    }
+    return tournament.name;
+  }, [overrideTournamentName, tournament.name]);
+
+  const getDisplayName = (playerId: number, fallbackName: string) => {
+    const custom = overridePlayerNames[playerId];
+    return custom && custom.trim().length > 0 ? custom.trim() : fallbackName;
+  };
+
+  const getDisplayImage = (playerId: number, realName: string) => {
+    const custom = overridePlayerImages[playerId];
+    if (custom === HIDE_PHOTO_SENTINEL) return undefined;
+    if (custom) return custom;
+    return playerImages[playerId] || clubInfo[realName.toLowerCase()]?.photo;
+  };
+
+  const hasTournamentNameOverride =
+    overrideTournamentName !== null &&
+    overrideTournamentName.trim().length > 0 &&
+    overrideTournamentName.trim() !== tournament.name.trim();
+
+  const hasPrintOverrides = useMemo(() => {
+    const hasNameOverride = Object.entries(overridePlayerNames).some(([idStr, val]: [string, string]) => {
+      const trimmed = val.trim();
+      if (!trimmed) return false;
+      const orig = players.find(p => p.id === Number(idStr))?.name;
+      return orig ? trimmed !== orig.trim() : true;
+    });
+    const hasImageOverride = Object.keys(overridePlayerImages).length > 0;
+    return hasTournamentNameOverride || hasNameOverride || hasImageOverride;
+  }, [hasTournamentNameOverride, overridePlayerNames, overridePlayerImages, players]);
+
+  const resetPrintOverrides = () => {
+    setOverrideTournamentName(null);
+    setOverridePlayerNames({});
+    setOverridePlayerImages({});
+    showPodiumToast('মূল ডাটাবেস তথ্য রিস্টোর হয়েছে!');
+  };
+
+  const handleTempImageUpload = (playerId: number, e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.size > 5 * 1024 * 1024) {
+      showPodiumToast('ছবি ৫MB এর কম হতে হবে।');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      if (typeof reader.result === 'string') {
+        setOverridePlayerImages(prev => ({ ...prev, [playerId]: reader.result as string }));
+      }
+    };
+    reader.onerror = () => {
+      showPodiumToast('ছবি পড়তে সমস্যা হয়েছে।');
+    };
+    reader.readAsDataURL(file);
+  };
+
   const handleImageUpload = (playerId: number, e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
@@ -2914,63 +3073,89 @@ function PodiumView({ tournament, players, matches }: { tournament: Tournament; 
     }
   };
 
+  const pointMode = tournament?.pointCalculationMode ?? 'fixed_match';
+  const pointsWin = tournament?.pointsPerWin ?? 2;
+  const pointsLoss = tournament?.pointsPerLoss ?? 1;
+  const pointsDraw = tournament?.pointsPerDraw ?? 0;
+  const pointsForfeit = tournament?.pointsPerForfeit ?? 0;
+  const pointsPerSetWon = tournament?.pointsPerSetWon ?? 1;
+  const winBonusPoints = tournament?.winBonusPoints ?? 0;
+  const tieBreakerRule = tournament?.tieBreakerRule ?? 'h2h_first';
+
+  const isPlayerInTeam1 = (m: Match, playerId?: number) =>
+    Boolean(playerId && (m.player1Id === playerId || m.player1PartnerId === playerId));
+  const isPlayerInTeam2 = (m: Match, playerId?: number) =>
+    Boolean(playerId && (m.player2Id === playerId || m.player2PartnerId === playerId));
+  const getTeamWon = (m: Match, team: 1 | 2) =>
+    team === 1
+      ? m.score1 > m.score2 || (m.winnerId !== null && (m.winnerId === m.player1Id || m.winnerId === m.player1PartnerId))
+      : m.score2 > m.score1 || (m.winnerId !== null && (m.winnerId === m.player2Id || m.winnerId === m.player2PartnerId));
+
   const getPlayerStats = (p: Player) => {
     const playerMatches = matches
-      .filter(m => m.status === 'completed' && (m.player1Id === p.id || m.player2Id === p.id))
-      .sort((a, b) => (a.lastUpdated || 0) - (b.lastUpdated || 0));
-    
-    const wins = playerMatches.filter(m => m.winnerId === p.id).length;
-    const normalLosses = playerMatches.filter(m => m.winnerId !== null && m.winnerId !== p.id && !m.isForfeit).length;
-    const forfeitLosses = playerMatches.filter(m => m.winnerId !== null && m.winnerId !== p.id && m.isForfeit).length;
-    const draws = playerMatches.filter(m => m.status === 'completed' && m.winnerId === null).length;
-    const pointsFor = playerMatches.reduce((acc, m) => acc + (m.player1Id === p.id ? m.score1 : m.score2), 0);
-    const pointsAgainst = playerMatches.reduce((acc, m) => acc + (m.player1Id === p.id ? m.score2 : m.score1), 0);
+      .filter(m => m.status === 'completed' && (isPlayerInTeam1(m, p.id) || isPlayerInTeam2(m, p.id)))
+      .sort((a, b) => (a.playedAt || a.lastUpdated || 0) - (b.playedAt || b.lastUpdated || 0));
 
-    // Calculate rally points
+    let wins = 0;
+    let normalLosses = 0;
+    let forfeitLosses = 0;
+    let draws = 0;
+    let pointsFor = 0;
+    let pointsAgainst = 0;
     let rallyPointsFor = 0;
     let rallyPointsAgainst = 0;
+    let currentStreak = 0;
+    let maxStreak = 0;
+    let bestScore = 0;
+
     playerMatches.forEach(m => {
+      const inT1 = isPlayerInTeam1(m, p.id);
+      const t1Won = getTeamWon(m, 1);
+      const t2Won = getTeamWon(m, 2);
+      const won = (inT1 && t1Won) || (!inT1 && t2Won);
+      const lost = (inT1 && t2Won) || (!inT1 && t1Won);
+      const isDraw = !won && !lost && m.winnerId === null && m.score1 === m.score2;
+
+      if (won) {
+        wins++;
+        currentStreak++;
+        maxStreak = Math.max(maxStreak, currentStreak);
+      } else {
+        currentStreak = 0;
+        if (lost) {
+          if (m.isForfeit) forfeitLosses++;
+          else normalLosses++;
+        } else if (isDraw) {
+          draws++;
+        }
+      }
+
+      const mySets = inT1 ? m.score1 : m.score2;
+      const oppSets = inT1 ? m.score2 : m.score1;
+      pointsFor += mySets;
+      pointsAgainst += oppSets;
+      bestScore = Math.max(bestScore, mySets);
+
       if (m.sets && m.sets.length > 0) {
         m.sets.forEach(s => {
-          if (m.player1Id === p.id) {
+          if (inT1) {
             rallyPointsFor += s.s1;
             rallyPointsAgainst += s.s2;
-          } else if (m.player2Id === p.id) {
+          } else {
             rallyPointsFor += s.s2;
             rallyPointsAgainst += s.s1;
           }
         });
       } else {
-        // Fallback for legacy or forfeit matches
-        if (m.player1Id === p.id) {
-          rallyPointsFor += m.score1 * 11;
-          rallyPointsAgainst += m.score2 * 11;
-        } else if (m.player2Id === p.id) {
-          rallyPointsFor += m.score2 * 11;
-          rallyPointsAgainst += m.score1 * 11;
-        }
-      }
-    });
-    
-    // Calculate win streak
-    let currentStreak = 0;
-    let maxStreak = 0;
-    playerMatches.forEach(m => {
-      if (m.winnerId === p.id) {
-        currentStreak++;
-        maxStreak = Math.max(maxStreak, currentStreak);
-      } else {
-        currentStreak = 0;
+        rallyPointsFor += mySets * 11;
+        rallyPointsAgainst += oppSets * 11;
       }
     });
 
-    // Best match score
-    const bestScore = playerMatches.reduce((max, m) => {
-      const score = m.player1Id === p.id ? m.score1 : m.score2;
-      return Math.max(max, score);
-    }, 0);
-
-    const score = (wins * 2) + (normalLosses * 1) + (draws * 1);
+    const score =
+      pointMode === 'sets_won'
+        ? pointsFor * pointsPerSetWon + wins * winBonusPoints + forfeitLosses * pointsForfeit
+        : wins * pointsWin + normalLosses * pointsLoss + draws * pointsDraw + forfeitLosses * pointsForfeit;
 
     return {
       id: p.id!,
@@ -2991,7 +3176,7 @@ function PodiumView({ tournament, players, matches }: { tournament: Tournament; 
       winRate: playerMatches.length > 0 ? Math.round((wins / playerMatches.length) * 100) : 0,
       maxStreak,
       bestScore,
-      avgScore: playerMatches.length > 0 ? (pointsFor / playerMatches.length).toFixed(1) : '0.0'
+      avgScore: playerMatches.length > 0 ? (rallyPointsFor / playerMatches.length).toFixed(1) : '0.0'
     };
   };
 
@@ -3000,180 +3185,409 @@ function PodiumView({ tournament, players, matches }: { tournament: Tournament; 
     if (b.wins !== a.wins) return b.wins - a.wins;
     if (b.score !== a.score) return b.score - a.score;
     if (b.pointsDiff !== a.pointsDiff) return b.pointsDiff - a.pointsDiff;
-    
-    // Count how many are tied on wins, score, pointsDiff
+
     const tiedCount = computedAllStats.filter(p => p.wins === a.wins && p.score === a.score && p.pointsDiff === a.pointsDiff).length;
-    
-    if (tiedCount === 2) {
-      // 1. Head-to-Head tie breaker (only for exactly 2-way ties)
-      const directMatches = matches.filter(m => 
-        m.status === 'completed' && 
-        ((m.player1Id === a.id && m.player2Id === b.id) || 
-         (m.player1Id === b.id && m.player2Id === a.id))
-      );
+
+    if (tieBreakerRule === 'h2h_first' && tiedCount === 2) {
       let aH2HWins = 0;
       let bH2HWins = 0;
-      directMatches.forEach(m => {
-        if (m.winnerId === a.id) aH2HWins++;
-        else if (m.winnerId === b.id) bH2HWins++;
+      matches.forEach(m => {
+        if (m.status !== 'completed') return;
+        const aT1 = isPlayerInTeam1(m, a.id);
+        const aT2 = isPlayerInTeam2(m, a.id);
+        const bT1 = isPlayerInTeam1(m, b.id);
+        const bT2 = isPlayerInTeam2(m, b.id);
+        if (!((aT1 && bT2) || (aT2 && bT1))) return;
+        const t1Won = getTeamWon(m, 1);
+        const t2Won = getTeamWon(m, 2);
+        if ((aT1 && t1Won) || (aT2 && t2Won)) aH2HWins++;
+        else if ((bT1 && t1Won) || (bT2 && t2Won)) bH2HWins++;
       });
       if (bH2HWins !== aH2HWins) return bH2HWins - aH2HWins;
     }
 
-    // 2. Rally Points Difference (Ultimate tie breaker from raw match scores e.g. 11-9)
     if (b.rallyPointsDiff !== a.rallyPointsDiff) return b.rallyPointsDiff - a.rallyPointsDiff;
-
-    // 3. Rally Points For
     if (b.rallyPointsFor !== a.rallyPointsFor) return b.rallyPointsFor - a.rallyPointsFor;
-
-    // 4. Sets For
     if (b.pointsFor !== a.pointsFor) return b.pointsFor - a.pointsFor;
-
-    // 5. Fewer Forfeits (Less forfeit losses is better)
     if (a.forfeitLosses !== b.forfeitLosses) return a.forfeitLosses - b.forfeitLosses;
-
-    // 6. Alphabetical fallback
     return a.name.localeCompare(b.name);
   });
   const podiumStats = allStats.slice(0, topCount);
 
-  const handlePrint = () => {
+  const partnershipRankingMode = useMemo(
+    () => loadPartnershipRankingMode(),
+    [tournament.id]
+  );
+
+  const isAmericanDoubles = useMemo(
+    () =>
+      tournament.type === 'american_doubles' ||
+      matches.some(m => Boolean(m.player1PartnerId || m.player2PartnerId)),
+    [tournament.type, matches]
+  );
+
+  const podiumPartnerships = useMemo(
+    () => computePartnerships(players, matches, partnershipRankingMode),
+    [players, matches, partnershipRankingMode]
+  );
+
+  const completedTournamentMatches = useMemo(
+    () => matches.filter(m => m.status === 'completed'),
+    [matches]
+  );
+
+  const hasAnyDraws = useMemo(() => allStats.some(s => s.draws > 0), [allStats]);
+
+  const totalRallyPoints = useMemo(() => {
+    return completedTournamentMatches.reduce((acc, m) => {
+      if (m.sets && m.sets.length > 0) {
+        return acc + m.sets.reduce((sAcc, s) => sAcc + s.s1 + s.s2, 0);
+      }
+      return acc + (m.score1 + m.score2) * 11;
+    }, 0);
+  }, [completedTournamentMatches]);
+
+  const avgRallyPerMatch =
+    completedTournamentMatches.length > 0
+      ? (totalRallyPoints / completedTournamentMatches.length).toFixed(1)
+      : '0.0';
+
+  const specialAwards = useMemo<PodiumPosterAward[]>(() => {
+    if (allStats.length === 0) return [];
+    const awards: PodiumPosterAward[] = [];
+    const mostDom = [...allStats].sort((a, b) => b.rallyPointsDiff - a.rallyPointsDiff)[0];
+    if (mostDom) {
+      awards.push({
+        label: 'Most Dominant',
+        value: getDisplayName(mostDom.id, mostDom.name),
+        sub: `RPD ${mostDom.rallyPointsDiff > 0 ? `+${mostDom.rallyPointsDiff}` : mostDom.rallyPointsDiff}`,
+        accent: '#2DD4BF',
+      });
+    }
+    const streakHero = [...allStats].sort((a, b) => b.maxStreak - a.maxStreak || b.wins - a.wins)[0];
+    if (streakHero && streakHero.maxStreak > 0) {
+      awards.push({
+        label: 'Streak Master',
+        value: getDisplayName(streakHero.id, streakHero.name),
+        sub: `${streakHero.maxStreak} Win Streak`,
+        accent: '#F59E0B',
+      });
+    }
+    const topScorer = [...allStats].sort((a, b) => b.rallyPointsFor - a.rallyPointsFor)[0];
+    if (topScorer && topScorer.rallyPointsFor > 0) {
+      awards.push({
+        label: 'Top Scorer',
+        value: getDisplayName(topScorer.id, topScorer.name),
+        sub: `${topScorer.rallyPointsFor} Rally Pts`,
+        accent: '#C084FC',
+      });
+    }
+    if (podiumPartnerships.length > 0) {
+      const duo = podiumPartnerships[0];
+      awards.push({
+        label: 'Best Doubles Duo',
+        value: `${getDisplayName(duo.p1Id, duo.p1Name)} + ${getDisplayName(duo.p2Id, duo.p2Name)}`,
+        sub: `${duo.wins}W-${duo.losses}L • ${duo.winRate}% WR • RPD ${duo.rallyDiff > 0 ? `+${duo.rallyDiff}` : duo.rallyDiff}`,
+        accent: '#F27D26',
+      });
+    } else if (allStats[0]) {
+      const winRateLeader = [...allStats].sort((a, b) => b.winRate - a.winRate || b.wins - a.wins)[0];
+      awards.push({
+        label: 'Win Rate Leader',
+        value: getDisplayName(winRateLeader.id, winRateLeader.name),
+        sub: `${winRateLeader.winRate}% Wins`,
+        accent: '#22C55E',
+      });
+    }
+    return awards;
+  }, [allStats, podiumPartnerships, overridePlayerNames]);
+
+  const printPosterBlobOnA4 = (blob: Blob) => {
     const isInIframe = window.self !== window.top;
     if (isInIframe) {
       alert("Print might be blocked in the preview. Use the 'NEW TAB' button next to print for the best experience.");
     }
-    
+    const url = URL.createObjectURL(blob);
+    setA4PrintUrl(url);
+    document.body.classList.add('printing-podium-a4');
+    window.setTimeout(() => {
+      window.focus();
+      window.print();
+      window.setTimeout(() => {
+        document.body.classList.remove('printing-podium-a4');
+        setA4PrintUrl(null);
+        URL.revokeObjectURL(url);
+      }, 600);
+    }, 200);
+  };
+
+  const handlePrint = async () => {
+    if (viewMode === 'podium') {
+      setIsCapturing(true);
+      try {
+        const res = await buildPodiumPoster(themeMode, posterTemplate);
+        printPosterBlobOnA4(res.blob);
+      } catch {
+        showPodiumToast('A4 প্রিন্ট ইমেজ তৈরি করতে সমস্যা হয়েছে।');
+      } finally {
+        setIsCapturing(false);
+      }
+      return;
+    }
+
+    const isInIframe = window.self !== window.top;
+    if (isInIframe) {
+      alert("Print might be blocked in the preview. Use the 'NEW TAB' button next to print for the best experience.");
+    }
+
     const originalTheme = themeMode;
     setThemeMode('print');
-    // Small delay to allow React to re-render with print theme
     setTimeout(() => {
       window.focus();
       window.print();
-      // Restore original theme after print dialog closes
       setTimeout(() => setThemeMode(originalTheme), 500);
     }, 150);
   };
 
-  const handleShare = async (action: 'share' | 'download' | 'copy' = 'share') => {
-    if (!podiumRef.current) return;
-    
-    if (action === 'copy') {
-      try {
-        // Use ClipboardItem with a promise to preserve user activation
-        const item = new ClipboardItem({
-          'image/png': (async () => {
-            setIsCapturing(true);
-            try {
-              await new Promise(resolve => setTimeout(resolve, 150));
-              const blob = await toBlob(podiumRef.current!, {
-                backgroundColor: themeMode === 'epic' ? '#0A0A0A' : '#FFFFFF',
-                pixelRatio: 2,
-                style: {
-                  padding: '40px',
-                  borderRadius: '0px'
-                }
-              });
-              if (!blob) throw new Error('Failed to generate image');
-              return blob;
-            } finally {
-              setIsCapturing(false);
-            }
-          })()
-        });
-
-        await navigator.clipboard.write([item]);
-        alert('Snapshot copied to clipboard! You can now paste it anywhere.');
-        return;
-      } catch (err) {
-        console.error('Clipboard error:', err);
-        // Fallback for browsers that don't support ClipboardItem with promise or if permission denied
-        setIsCapturing(true);
-        try {
-          await new Promise(resolve => setTimeout(resolve, 150));
-          const blob = await toBlob(podiumRef.current, {
-            backgroundColor: themeMode === 'epic' ? '#0A0A0A' : '#FFFFFF',
-            pixelRatio: 2,
-            style: {
-              padding: '40px',
-              borderRadius: '0px'
-            }
-          });
-          if (blob) {
-            await navigator.clipboard.write([
-              new ClipboardItem({ 'image/png': blob })
-            ]);
-            alert('Snapshot copied to clipboard!');
-            return;
+  const buildPodiumPoster = async (
+    overrideTheme?: 'epic' | 'print',
+    overrideTemplate?: PodiumTemplateId
+  ) => {
+    const posterTheme = overrideTheme ?? themeMode;
+    const targetTemplate = overrideTemplate ?? posterTemplate;
+    const posterTop = allStats.slice(0, 3).map((s, idx) => ({
+      rank: idx + 1,
+      name: getDisplayName(s.id, s.name),
+      score: s.score,
+      wins: s.wins,
+      losses: s.losses,
+      winRate: s.winRate,
+      pointsDiff: s.pointsDiff,
+      rallyPointsDiff: s.rallyPointsDiff,
+      rallyPointsFor: s.rallyPointsFor,
+      maxStreak: s.maxStreak,
+      group: clubInfo[s.name.toLowerCase()]?.group,
+      image: getDisplayImage(s.id, s.name),
+    }));
+    const doublesSection: PodiumPosterDoublesSection | undefined =
+      (isAmericanDoubles && podiumPartnerships.length > 0) || allStats.length > 0
+        ? {
+            rankingModeLabel: partnershipRankingMode === 'sd_first' ? 'Set Diff First' : 'Rally Diff First',
+            duos: isAmericanDoubles
+              ? podiumPartnerships.slice(0, 5).map(d => ({
+                  rank: d.rank,
+                  p1Name: getDisplayName(d.p1Id ?? 0, d.p1Name),
+                  p2Name: getDisplayName(d.p2Id ?? 0, d.p2Name),
+                  p1Image: getDisplayImage(d.p1Id ?? 0, d.p1Name),
+                  p2Image: getDisplayImage(d.p2Id ?? 0, d.p2Name),
+                  wins: d.wins,
+                  losses: d.losses,
+                  winRate: d.winRate,
+                  setsFor: d.setsFor,
+                  setsAgainst: d.setsAgainst,
+                  setDiff: d.setDiff,
+                  rallyFor: d.rallyFor,
+                  rallyAgainst: d.rallyAgainst,
+                  rallyDiff: d.rallyDiff,
+                  synergyRating: d.synergyRating,
+                  pointSharePct: d.pointSharePct,
+                  chemistryLift: d.chemistryLift,
+                  isMutualBest: d.isMutualBest,
+                }))
+              : [],
+            standings: allStats.map((s, idx) => ({
+              rank: idx + 1,
+              name: getDisplayName(s.id, s.name),
+              group: clubInfo[s.name.toLowerCase()]?.group,
+              image: getDisplayImage(s.id, s.name),
+              played: s.played,
+              wins: s.wins,
+              losses: s.losses,
+              draws: s.draws,
+              winRate: s.winRate,
+              score: s.score,
+              setsFor: s.pointsFor,
+              setsAgainst: s.pointsAgainst,
+              setDiff: s.pointsDiff,
+              rallyFor: s.rallyPointsFor,
+              rallyAgainst: s.rallyPointsAgainst,
+              rallyDiff: s.rallyPointsDiff,
+            })),
           }
-        } catch (retryErr) {
-          console.error('Retry clipboard error:', retryErr);
-          alert('Failed to copy to clipboard. Please use the SAVE button instead.');
-        } finally {
-          setIsCapturing(false);
-        }
-        return;
-      }
-    }
+        : undefined;
 
+    return renderPodiumTemplatePosterBlob(targetTemplate, {
+      topPlayers: posterTop,
+      awards: specialAwards,
+      meta: {
+        tournamentName: displayTournamentName,
+        sport: tournament.sport || 'Sports',
+        totalMatches: completedTournamentMatches.length,
+        totalRallyPoints,
+        avgRallyPerMatch,
+        generatedAtLabel: format(new Date(), 'MMM d, yyyy • h:mm a'),
+      },
+      theme: posterTheme,
+      doublesSection,
+    });
+  };
+
+  // Live A4 poster preview auto-regeneration when template, theme, data, or EDIT PRINT overrides change
+  useEffect(() => {
+    if (viewMode !== 'podium' || podiumDisplayMode !== 'poster') return;
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      setIsLivePosterLoading(true);
+      try {
+        const res = await buildPodiumPoster(themeMode, posterTemplate);
+        if (cancelled) return;
+        const nextUrl = URL.createObjectURL(res.blob);
+        setLivePosterState(prev => {
+          if (prev?.url) URL.revokeObjectURL(prev.url);
+          return {
+            url: nextUrl,
+            blob: res.blob,
+            fileName: res.fileName,
+            width: res.width,
+            height: res.height,
+          };
+        });
+      } catch {
+        // silent fallback; user can still use Interactive or IMAGE button
+      } finally {
+        if (!cancelled) setIsLivePosterLoading(false);
+      }
+    }, 90);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [
+    viewMode,
+    podiumDisplayMode,
+    posterTemplate,
+    themeMode,
+    displayTournamentName,
+    overridePlayerNames,
+    overridePlayerImages,
+    players,
+    matches,
+    dbImages,
+    preRegisteredPlayers,
+    partnershipRankingMode,
+  ]);
+
+  const handleShare = async (action: 'share' | 'download' | 'copy' | 'preview' = 'share') => {
     setIsCapturing(true);
     try {
-      // Reduced delay to preserve user gesture context for navigator.share
-      await new Promise(resolve => setTimeout(resolve, 150));
-      
-      // High quality capture with pixelRatio
-      const blob = await toBlob(podiumRef.current, {
-        backgroundColor: themeMode === 'epic' ? '#0A0A0A' : '#FFFFFF',
-        pixelRatio: 2, // Slightly reduced to speed up processing
-        style: {
-          padding: '40px',
-          borderRadius: '0px'
-        }
-      });
+      let blob: Blob | null = null;
+      let fileName = `${displayTournamentName.replace(/\s+/g, '_')}-${posterTemplate}-A4.png`;
+      let width = 0;
+      let height = 0;
 
-      if (blob) {
-        const fileName = `${tournament.name.replace(/\s+/g, '_')}-podium.png`;
-        const file = new File([blob], fileName, { type: 'image/png' });
-        
-        if (action === 'download') {
-          const url = URL.createObjectURL(blob);
-          const link = document.createElement('a');
-          link.href = url;
-          link.download = fileName;
-          link.click();
-          URL.revokeObjectURL(url);
-          alert('Snapshot downloaded!');
-        } else {
-          try {
-            if (navigator.share && navigator.canShare?.({ files: [file] })) {
-              await navigator.share({
-                files: [file],
-                title: `${tournament.name} - Achievement Card`,
-                text: `Tournament results for ${tournament.name}`
-              });
-            } else {
-              throw new Error('Share not supported');
-            }
-          } catch (shareErr: any) {
-            console.warn('Share failed, falling back to download:', shareErr);
-            // Fallback to download if share is blocked or fails (e.g. gesture timeout)
-            const url = URL.createObjectURL(blob);
-            const link = document.createElement('a');
-            link.href = url;
-            link.download = fileName;
-            link.click();
-            URL.revokeObjectURL(url);
-            
-            if (shareErr.name === 'NotAllowedError') {
-              alert('Sharing was blocked by your browser. The snapshot has been downloaded instead. Tip: Use "OPEN IN NEW TAB" for full sharing support.');
-            } else {
-              alert('Sharing not supported on this browser. Snapshot downloaded instead.');
-            }
+      // Use pure HTML5 Canvas A4 template renderer for Podium view so mobile exports & A4 print NEVER crop!
+      if (viewMode === 'podium') {
+        const res = await buildPodiumPoster(themeMode, posterTemplate);
+        blob = res.blob;
+        fileName = res.fileName;
+        width = res.width;
+        height = res.height;
+      } else if (podiumRef.current) {
+        await new Promise(resolve => setTimeout(resolve, 120));
+        blob = await toBlob(podiumRef.current, {
+          backgroundColor: themeMode === 'epic' ? '#0A0A0A' : '#FFFFFF',
+          pixelRatio: 2,
+          style: { padding: '40px', borderRadius: '0px' },
+        });
+      }
+
+      if (!blob) throw new Error('Failed to generate image');
+
+      if (action === 'preview') {
+        if (podiumPreview?.url) URL.revokeObjectURL(podiumPreview.url);
+        setPodiumPreview({
+          url: URL.createObjectURL(blob),
+          blob,
+          fileName,
+          width,
+          height,
+          theme: themeMode,
+          template: posterTemplate,
+        });
+        return;
+      }
+
+      if (action === 'copy') {
+        try {
+          if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+            await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+            showPodiumToast('পোডিয়াম ইমেজ ক্লিপবোর্ডে কপি হয়েছে!');
+            return;
           }
+          throw new Error('Image clipboard unsupported');
+        } catch {
+          triggerBlobDownload(blob, fileName);
+          showPodiumToast('কপি সাপোর্ট না থাকায় PNG সেভ করে দেওয়া হয়েছে।');
+          return;
         }
       }
+
+      if (action === 'download') {
+        triggerBlobDownload(blob, fileName);
+        showPodiumToast('A4 পূর্ণ HD পোডিয়াম PNG সেভ হয়েছে!');
+        return;
+      }
+
+      const file = new File([blob], fileName, { type: 'image/png' });
+      try {
+        if (navigator.share && navigator.canShare?.({ files: [file] })) {
+          await navigator.share({
+            files: [file],
+            title: `${displayTournamentName} - Hall of Fame`,
+            text: `Tournament podium results for ${displayTournamentName}`,
+          });
+          showPodiumToast('পোডিয়াম সফলভাবে শেয়ার হয়েছে!');
+          return;
+        }
+      } catch (shareErr: any) {
+        if (shareErr?.name === 'AbortError') return;
+      }
+      triggerBlobDownload(blob, fileName);
+      showPodiumToast('শেয়ার সাপোর্ট না থাকায় PNG সেভ করা হয়েছে।');
     } catch (error) {
       console.error('Error capturing podium:', error);
-      alert('Failed to capture podium image. Please try again.');
+      showPodiumToast('পোডিয়াম ইমেজ তৈরি করতে সমস্যা হয়েছে।');
+    } finally {
+      setIsCapturing(false);
+    }
+  };
+
+  const refreshPodiumPreview = async (
+    nextTheme: 'epic' | 'print',
+    nextTemplate?: PodiumTemplateId
+  ) => {
+    const tpl = nextTemplate ?? podiumPreview?.template ?? posterTemplate;
+    setThemeMode(nextTheme);
+    if (nextTemplate) {
+      setPosterTemplate(nextTemplate);
+      savePodiumTemplate(nextTemplate);
+    }
+    if (!podiumPreview) return;
+    setIsCapturing(true);
+    try {
+      const res = await buildPodiumPoster(nextTheme, tpl);
+      URL.revokeObjectURL(podiumPreview.url);
+      setPodiumPreview({
+        url: URL.createObjectURL(res.blob),
+        blob: res.blob,
+        fileName: res.fileName,
+        width: res.width,
+        height: res.height,
+        theme: nextTheme,
+        template: tpl,
+      });
+    } catch {
+      showPodiumToast('প্রিভিউ আপডেট করতে সমস্যা হয়েছে।');
     } finally {
       setIsCapturing(false);
     }
@@ -3333,8 +3747,33 @@ function PodiumView({ tournament, players, matches }: { tournament: Tournament; 
           <Button variant="secondary" onClick={handlePrint} className="gap-2 h-10">
             <Printer size={16} /> PRINT
           </Button>
+          <button
+            type="button"
+            onClick={() => setShowPrintEditModal(true)}
+            className={cn(
+              "h-10 px-4 rounded-lg font-bold text-[10px] uppercase tracking-widest flex items-center gap-2 border transition-all",
+              hasPrintOverrides
+                ? "bg-[#F27D26]/15 hover:bg-[#F27D26]/25 text-[#F27D26] border-[#F27D26]/50 shadow-lg shadow-[#F27D26]/10"
+                : "bg-[#151619] hover:bg-[#2A2B2F] text-white border-[#2A2B2F]"
+            )}
+            title="প্রিন্ট বা পোস্টারের জন্য সাময়িকভাবে নাম ও ছবি ইডিট করুন (মূল ডাটা পরিবর্তন হবে না)"
+          >
+            <Edit2 size={14} className="text-[#F27D26]" />
+            {hasPrintOverrides ? 'EDIT PRINT •' : 'EDIT PRINT'}
+          </button>
           
           <div className="flex bg-[#151619] p-1 rounded-lg border border-[#2A2B2F]">
+            <button
+              onClick={() => handleShare('preview')}
+              disabled={isCapturing}
+              className={cn(
+                "px-3 py-1.5 text-[10px] font-bold uppercase tracking-widest rounded transition-all flex items-center gap-1.5 disabled:opacity-60",
+                "text-white hover:bg-[#2A2B2F]"
+              )}
+              title="Preview uncropped podium image"
+            >
+              <Eye size={14} className="text-[#F27D26]" /> IMAGE
+            </button>
             <button
               onClick={() => handleShare('share')}
               disabled={isCapturing}
@@ -3372,8 +3811,157 @@ function PodiumView({ tournament, players, matches }: { tournament: Tournament; 
         </div>
       </div>
 
+      {hasPrintOverrides && (
+        <div className="no-print flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 rounded-xl bg-[#F27D26]/10 border border-[#F27D26]/30 text-xs">
+          <div className="flex items-center gap-2 text-[#F5B98A]">
+            <Edit2 size={14} className="text-[#F27D26] shrink-0" />
+            <span>
+              <strong className="text-white">সাময়িক প্রিন্ট ইডিট চালু আছে</strong> — আসল ডাটাবেস পরিবর্তন হয়নি। পরের বার ওপেন করলে আবার আসল নাম ও ছবি দেখাবে।
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowPrintEditModal(true)}
+              className="px-3 py-1 rounded-lg bg-[#2A2B2F] hover:bg-[#3A3B3F] text-white font-bold text-[10px] uppercase tracking-wider"
+            >
+              Edit
+            </button>
+            <button
+              type="button"
+              onClick={resetPrintOverrides}
+              className="px-3 py-1 rounded-lg bg-[#F27D26] hover:bg-[#ff8a34] text-white font-bold text-[10px] uppercase tracking-wider flex items-center gap-1"
+            >
+              <RefreshCw size={11} /> Reset
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* 5 A4 Poster Template Selector Strip (Podium View only) */}
+      {viewMode === 'podium' && (
+        <div className="no-print space-y-3 bg-[#151619] border border-[#2A2B2F] rounded-2xl p-3.5 sm:p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-xs font-bold uppercase tracking-wider text-white">
+                A4 পোস্টার টেমপ্লেট (৫টি ডিজাইন)
+              </h3>
+              <p className="text-[11px] text-[#8E9299]">
+                যেকোনো ডিজাইনে ক্লিক করলে সরাসরি A4 প্রিন্ট প্রিভিউ দেখাবে।
+              </p>
+            </div>
+            <div className="flex bg-[#0A0A0A] p-1 rounded-lg border border-[#2A2B2F]">
+              <button
+                type="button"
+                onClick={() => setPodiumDisplayMode('poster')}
+                className={cn(
+                  "px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider rounded-md transition-colors whitespace-nowrap",
+                  podiumDisplayMode === 'poster' ? "bg-[#F27D26] text-white" : "text-[#8E9299] hover:text-white"
+                )}
+              >
+                A4 Poster
+              </button>
+              <button
+                type="button"
+                onClick={() => setPodiumDisplayMode('interactive')}
+                className={cn(
+                  "px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider rounded-md transition-colors whitespace-nowrap",
+                  podiumDisplayMode === 'interactive' ? "bg-[#2A2B2F] text-white" : "text-[#8E9299] hover:text-white"
+                )}
+              >
+                Interactive
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+            {PODIUM_TEMPLATES.map(tpl => {
+              const isSelected = posterTemplate === tpl.id && podiumDisplayMode === 'poster';
+              const swatches = themeMode === 'print' ? tpl.swatchPrint : tpl.swatchDark;
+              return (
+                <button
+                  key={tpl.id}
+                  type="button"
+                  onClick={() => handleSelectTemplate(tpl.id)}
+                  className={cn(
+                    "text-left rounded-xl border p-2.5 transition-all flex flex-col gap-1.5",
+                    isSelected
+                      ? "bg-[#F27D26]/12 border-[#F27D26] shadow-lg shadow-[#F27D26]/10"
+                      : "bg-[#0A0A0A] border-[#2A2B2F] hover:border-[#4A4C52]"
+                  )}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1">
+                      {swatches.map((hex, i) => (
+                        <span
+                          key={i}
+                          className="w-3.5 h-3.5 rounded-sm border border-white/15"
+                          style={{ backgroundColor: hex }}
+                        />
+                      ))}
+                    </div>
+                    {isSelected && <Check size={13} className="text-[#F27D26] shrink-0" />}
+                  </div>
+                  <p className={cn("text-xs font-bold leading-tight", isSelected ? "text-white" : "text-[#E5E7EB]")}>
+                    {tpl.nameBn}
+                  </p>
+                  <p className="text-[10px] text-[#8E9299] leading-snug line-clamp-2">
+                    {tpl.descBn}
+                  </p>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       <CaptureModal isCapturing={isCapturing} />
 
+      {/* Dedicated Full-Bleed A4 Portrait Print Sheet */}
+      {a4PrintUrl && (
+        <div className="podium-a4-print-sheet">
+          <img src={a4PrintUrl} alt={`${displayTournamentName} A4 Poster`} />
+        </div>
+      )}
+
+      {/* Toast Feedback */}
+      {podiumToast && (
+        <div className="no-print fixed bottom-5 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-xl border bg-[#102016] border-green-500/40 text-green-300 shadow-2xl text-xs font-bold flex items-center gap-2">
+          <Check size={14} /> {podiumToast}
+        </div>
+      )}
+
+      {/* Live A4 Poster Preview Stage (WYSIWYG for the 5 templates) */}
+      {viewMode === 'podium' && podiumDisplayMode === 'poster' ? (
+        <div className="no-print flex flex-col items-center gap-4">
+          <div className="w-full max-w-[760px] aspect-[210/297] rounded-2xl border border-[#2A2B2F] bg-[#151619] shadow-2xl overflow-hidden relative flex items-center justify-center">
+            {livePosterState?.url ? (
+              <img
+                src={livePosterState.url}
+                alt={`${displayTournamentName} — ${PODIUM_TEMPLATES.find(t => t.id === posterTemplate)?.name} A4 Poster`}
+                className={cn(
+                  "w-full h-full object-contain transition-opacity duration-200",
+                  isLivePosterLoading ? "opacity-60" : "opacity-100"
+                )}
+              />
+            ) : (
+              <div className="flex flex-col items-center gap-2 text-[#8E9299] text-xs font-mono">
+                <RefreshCw size={22} className="animate-spin text-[#F27D26]" />
+                <span>A4 পোস্টার তৈরি হচ্ছে...</span>
+              </div>
+            )}
+            {isLivePosterLoading && livePosterState?.url && (
+              <div className="absolute top-3 right-3 px-2.5 py-1 rounded-lg bg-black/75 border border-white/10 text-[10px] font-mono text-white flex items-center gap-1.5">
+                <RefreshCw size={11} className="animate-spin text-[#F27D26]" />
+                Updating...
+              </div>
+            )}
+          </div>
+          <p className="text-[11px] text-[#8E9299] text-center">
+            সঠিক A4 সাইজ (210 × 297 mm, 300 DPI) · ছবি সরাসরি আপলোড/ক্রপ করতে উপরে <strong className="text-white">Interactive</strong> বাটনে ক্লিক করুন, আর প্রিন্টের জন্য সাময়িক নাম/ছবি বদলাতে <strong className="text-[#F27D26]">EDIT PRINT</strong> ব্যবহার করুন।
+          </p>
+        </div>
+      ) : (
       <div ref={podiumRef} className={cn(
         "print-area p-4 lg:p-8 rounded-3xl border transition-colors duration-500 relative overflow-hidden",
         themeMode === 'print' ? "bg-white border-gray-200" : "bg-[#0A0A0A] border-[#2A2B2F]/50"
@@ -3420,7 +4008,7 @@ function PodiumView({ tournament, players, matches }: { tournament: Tournament; 
                         <span className={cn(
                           "text-xs font-mono uppercase tracking-[0.4em] font-bold",
                           themeMode === 'print' ? "text-gray-600" : "text-[#F27D26]"
-                        )}>{tournament.name}</span>
+                        )}>{displayTournamentName}</span>
                         <div className={cn("h-[1px] w-12 bg-gradient-to-l", themeMode === 'print' ? "from-transparent to-black" : "from-transparent to-[#F27D26]")} />
                       </div>
                    </div>
@@ -3441,26 +4029,35 @@ function PodiumView({ tournament, players, matches }: { tournament: Tournament; 
                       </div>
                       
                       <div className="flex justify-center">
-                        <HeroCard 
-                           player={getPlayerStats(players.find(p => p.id === selectedCardPlayerId)!)} 
-                           index={allStats.findIndex(s => s.id === selectedCardPlayerId)} 
-                           image={playerImages[selectedCardPlayerId] || clubInfo[players.find(p => p.id === selectedCardPlayerId)?.name.toLowerCase() || '']?.photo} 
-                           clubPlayer={clubInfo[players.find(p => p.id === selectedCardPlayerId)?.name.toLowerCase() || '']}
-                           onImageUpload={(e) => handleImageUpload(selectedCardPlayerId, e)}
-                           onImageRemove={(e) => handleRemoveImage(selectedCardPlayerId, e)}
-                           getRankColor={getRankColor}
-                           getRankIcon={getRankIcon}
-                           heroTitle={getHeroTitle(allStats.find(s => s.id === selectedCardPlayerId), -1)}
-                           isCapturing={isCapturing}
-                           themeMode={themeMode}
-                           tournament={tournament}
-                         />
+                        {(() => {
+                          const realCardPlayer = players.find(p => p.id === selectedCardPlayerId)!;
+                          const realCardStats = getPlayerStats(realCardPlayer);
+                          const cardDisplayName = getDisplayName(realCardStats.id, realCardStats.name);
+                          return (
+                            <HeroCard 
+                              player={{ ...realCardStats, name: cardDisplayName }} 
+                              index={allStats.findIndex(s => s.id === selectedCardPlayerId)} 
+                              image={getDisplayImage(realCardStats.id, realCardStats.name)} 
+                              clubPlayer={clubInfo[realCardPlayer.name.toLowerCase()]}
+                              onImageUpload={(e) => handleImageUpload(selectedCardPlayerId, e)}
+                              onImageRemove={(e) => handleRemoveImage(selectedCardPlayerId, e)}
+                              getRankColor={getRankColor}
+                              getRankIcon={getRankIcon}
+                              heroTitle={getHeroTitle(allStats.find(s => s.id === selectedCardPlayerId), -1)}
+                              isCapturing={isCapturing}
+                              themeMode={themeMode}
+                              tournament={{ ...tournament, name: displayTournamentName }}
+                            />
+                          );
+                        })()}
                       </div>
                    </div>
                 </div>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4 no-print">
-                   {allStats.map((p, idx) => (
+                   {allStats.map((p, idx) => {
+                     const pDisplayName = getDisplayName(p.id, p.name);
+                     return (
                      <button
                         key={p.id}
                         onClick={() => setSelectedCardPlayerId(p.id)}
@@ -3470,11 +4067,11 @@ function PodiumView({ tournament, players, matches }: { tournament: Tournament; 
                            <Trophy size={16} className={cn(idx < 3 ? "text-yellow-500" : "text-[#8E9299]")} />
                         </div>
                         <div className="flex items-center gap-3">
-                           <div className="w-10 h-10 bg-[#0A0A0A] rounded-lg border border-[#2A2B2F] flex items-center justify-center text-[#F27D26] font-black italic">
-                              {p.name.charAt(0)}
+                           <div className="w-10 h-10 bg-[#0A0A0A] rounded-lg border border-[#2A2B2F] flex items-center justify-center text-[#F27D26] font-black italic shrink-0">
+                              {pDisplayName.charAt(0)}
                            </div>
-                           <div>
-                              <h4 className="text-sm font-black text-white uppercase italic tracking-tighter truncate group-hover:text-[#F27D26] transition-colors">{p.name}</h4>
+                           <div className="min-w-0">
+                              <h4 className="text-sm font-black text-white uppercase italic tracking-tighter truncate group-hover:text-[#F27D26] transition-colors">{pDisplayName}</h4>
                               <p className="text-[8px] text-[#8E9299] font-mono uppercase tracking-widest">Rank #{idx + 1}</p>
                            </div>
                         </div>
@@ -3496,7 +4093,8 @@ function PodiumView({ tournament, players, matches }: { tournament: Tournament; 
                            Generate Epic Card <ChevronRight size={10} className="ml-1" />
                         </div>
                      </button>
-                   ))}
+                     );
+                   })}
                 </div>
               )}
             </motion.div>
@@ -3514,7 +4112,7 @@ function PodiumView({ tournament, players, matches }: { tournament: Tournament; 
                   "text-5xl font-black uppercase italic tracking-tighter mb-2 drop-shadow-2xl",
                   themeMode === 'print' ? "text-black" : "text-white"
                 )}>
-                  {tournament.name}
+                  {displayTournamentName}
                 </h2>
                 <div className="flex items-center justify-center gap-4">
                   <div className={cn("h-[1px] w-12 bg-gradient-to-r", themeMode === 'print' ? "from-transparent to-black" : "from-transparent to-[#F27D26]")} />
@@ -3565,10 +4163,11 @@ function PodiumView({ tournament, players, matches }: { tournament: Tournament; 
 
                     if (!player) return null;
 
-                    const playerImg = playerImages[player.id] || clubInfo[player.name.toLowerCase()]?.photo;
+                    const playerDisplayName = getDisplayName(player.id, player.name);
+                    const playerImg = getDisplayImage(player.id, player.name);
                     const cPlayer = clubInfo[player.name.toLowerCase()];
                     
-                    let pedestalHeight = "h-40 md:h-52"; // Silver
+                    let pedestalHeight = "min-h-[12rem] md:min-h-[14rem]"; // Silver
                     let borderStyle = "border-slate-400/20 shadow-slate-400/5";
                     let bgGradient = "from-zinc-900/40 via-[#151619]/95 to-zinc-950";
                     let stepName = "2nd Place";
@@ -3576,14 +4175,14 @@ function PodiumView({ tournament, players, matches }: { tournament: Tournament; 
                     let ribbonBg = "bg-slate-400 text-black";
 
                     if (isRank1) {
-                      pedestalHeight = "h-52 md:h-64"; // Gold
+                      pedestalHeight = "min-h-[14rem] md:min-h-[16.5rem]"; // Gold
                       borderStyle = "border-yellow-500/30 shadow-yellow-500/10";
                       bgGradient = "from-yellow-950/25 via-[#151619]/95 to-zinc-950";
                       stepName = "Champion";
                       ringColor = "ring-yellow-400/50 border-yellow-400";
                       ribbonBg = "bg-gradient-to-r from-yellow-500 to-yellow-400 text-black font-black";
                     } else if (isRank3) {
-                      pedestalHeight = "h-32 md:h-44"; // Bronze
+                      pedestalHeight = "min-h-[11rem] md:min-h-[12.5rem]"; // Bronze
                       borderStyle = "border-amber-700/20 shadow-amber-700/5";
                       bgGradient = "from-amber-950/15 via-[#151619]/95 to-zinc-950";
                       stepName = "3rd Place";
@@ -3625,7 +4224,7 @@ function PodiumView({ tournament, players, matches }: { tournament: Tournament; 
                             {playerImg ? (
                               <img 
                                 src={playerImg} 
-                                alt={player.name} 
+                                alt={playerDisplayName} 
                                 className="w-full h-full object-cover object-top"
                                 referrerPolicy="no-referrer"
                               />
@@ -3634,7 +4233,7 @@ function PodiumView({ tournament, players, matches }: { tournament: Tournament; 
                                 "w-full h-full flex flex-col items-center justify-center text-xs font-black italic",
                                 themeMode === 'print' ? "bg-gray-100 text-gray-500" : "bg-gradient-to-b from-[#151619] to-zinc-950 text-[#8E9299] group-hover/avatar:text-[#F27D26]"
                               )}>
-                                <span className="text-3xl font-black mb-1">{player.name.charAt(0)}</span>
+                                <span className="text-3xl font-black mb-1">{playerDisplayName.charAt(0)}</span>
                                 <span className="text-[7px] tracking-widest uppercase opacity-60">PORTRAIT</span>
                               </div>
                             )}
@@ -3675,12 +4274,13 @@ function PodiumView({ tournament, players, matches }: { tournament: Tournament; 
                             #{actualRank + 1}
                           </div>
 
-                          <div className="relative z-10 flex flex-col items-center">
+                          <div className="relative z-10 flex flex-col items-center w-full px-1">
                             <h3 className={cn(
-                              "text-base md:text-lg font-black uppercase italic tracking-tighter truncate mb-1",
+                              "font-black uppercase italic tracking-tight mb-1 max-w-full text-center",
+                              getAdaptiveNameClass(playerDisplayName, 'pedestal'),
                               themeMode === 'print' ? "text-black" : "text-white group-hover/unit:text-[#F27D26] transition-colors"
                             )}>
-                              {player.name}
+                              {playerDisplayName}
                             </h3>
 
                             {cPlayer?.group && (
@@ -3774,7 +4374,8 @@ function PodiumView({ tournament, players, matches }: { tournament: Tournament; 
                     <div className="divide-y divide-[#2A2B2F]/30">
                       {podiumStats.slice(3).map((p, idx) => {
                         const actualRank = idx + 4;
-                        const rImg = playerImages[p.id] || clubInfo[p.name.toLowerCase()]?.photo;
+                        const rDisplayName = getDisplayName(p.id, p.name);
+                        const rImg = getDisplayImage(p.id, p.name);
                         return (
                           <div 
                             key={p.id}
@@ -3796,17 +4397,17 @@ function PodiumView({ tournament, players, matches }: { tournament: Tournament; 
                                 themeMode === 'print' ? "border-gray-200" : "border-[#2A2B2F]"
                               )}>
                                 {rImg ? (
-                                  <img src={rImg} alt={p.name} className="w-full h-full object-cover object-top" referrerPolicy="no-referrer" />
+                                  <img src={rImg} alt={rDisplayName} className="w-full h-full object-cover object-top" referrerPolicy="no-referrer" />
                                 ) : (
                                   <div className="w-full h-full flex items-center justify-center bg-zinc-900 text-zinc-500 text-[10px] font-black italic">
-                                    {p.name.charAt(0)}
+                                    {rDisplayName.charAt(0)}
                                   </div>
                                 )}
                               </div>
 
                               <div>
                                 <h4 className={cn("text-xs md:text-sm font-black uppercase tracking-tight", themeMode === 'print' ? "text-black" : "text-white")}>
-                                  {p.name}
+                                  {rDisplayName}
                                 </h4>
                                 {clubInfo[p.name.toLowerCase()]?.group && (
                                   <p className="text-[7.5px] uppercase font-bold tracking-widest text-[#F27D26] mt-0.5">
@@ -3854,29 +4455,545 @@ function PodiumView({ tournament, players, matches }: { tournament: Tournament; 
                 </div>
               )}
 
-              {/* Tournament Summary Stats (Visible in Snapshot) */}
+              {/* Immersive American Doubles Showcase & Essential Standings Table (all formats) */}
+              {((isAmericanDoubles && podiumPartnerships.length > 0) || allStats.length > 0) && (
+                <div className="mt-14 space-y-8">
+                  {/* Best Performing Duos Showcase (American Doubles only) */}
+                  {isAmericanDoubles && podiumPartnerships.length > 0 && (() => {
+                    const bestDuo = podiumPartnerships[0];
+                    const bestP1Name = getDisplayName(bestDuo.p1Id ?? 0, bestDuo.p1Name);
+                    const bestP2Name = getDisplayName(bestDuo.p2Id ?? 0, bestDuo.p2Name);
+                    const bestP1Img = getDisplayImage(bestDuo.p1Id ?? 0, bestDuo.p1Name);
+                    const bestP2Img = getDisplayImage(bestDuo.p2Id ?? 0, bestDuo.p2Name);
+                    const remainingDuos = podiumPartnerships.slice(1);
+                    const isPrint = themeMode === 'print';
+
+                    return (
+                      <div className="space-y-5">
+                        <div className="text-center space-y-1">
+                          <p className={cn(
+                            "text-[11px] font-mono uppercase tracking-[0.25em] font-bold",
+                            isPrint ? "text-amber-700" : "text-[#F27D26]"
+                          )}>
+                            American Doubles Showcase
+                          </p>
+                          <h3 className={cn(
+                            "text-2xl sm:text-3xl font-black tracking-tight",
+                            isPrint ? "text-black" : "text-white"
+                          )}>
+                            Best Performing Duos
+                          </h3>
+                          <p className={cn(
+                            "text-xs",
+                            isPrint ? "text-gray-600" : "text-[#8E9299]"
+                          )}>
+                            Ranked by Wins · Win% · {partnershipRankingMode === 'sd_first' ? 'Set Diff First' : 'Rally Diff First'}
+                          </p>
+                        </div>
+
+                        {/* #1 Champion Duo Immersive Spotlight */}
+                        <div className={cn(
+                          "relative rounded-3xl border-2 p-6 sm:p-8 overflow-hidden transition-colors",
+                          isPrint
+                            ? "bg-amber-50/70 border-amber-500 text-black"
+                            : "bg-gradient-to-br from-yellow-500/15 via-[#151619] to-[#F27D26]/12 border-yellow-400/50 text-white shadow-2xl shadow-yellow-500/5"
+                        )}>
+                          {!isPrint && (
+                            <div className="pointer-events-none absolute -top-24 left-1/4 w-72 h-72 rounded-full bg-yellow-400/10 blur-[90px]" />
+                          )}
+                          <div className="relative z-10 flex flex-col lg:flex-row lg:items-center gap-6 lg:gap-8">
+                            {/* Dual Portrait Lockup */}
+                            <div className="flex items-center justify-center shrink-0">
+                              <div className="relative flex items-center">
+                                <div className={cn(
+                                  "w-20 h-20 sm:w-24 sm:h-24 md:w-28 md:h-28 rounded-full overflow-hidden border-4 shadow-xl relative z-10",
+                                  isPrint ? "border-amber-600 bg-gray-100" : "border-yellow-400 bg-[#0A0A0A]"
+                                )}>
+                                  {bestP1Img ? (
+                                    <img
+                                      src={bestP1Img}
+                                      alt={bestP1Name}
+                                      className="w-full h-full object-cover object-top"
+                                      referrerPolicy="no-referrer"
+                                    />
+                                  ) : (
+                                    <div className={cn(
+                                      "w-full h-full flex items-center justify-center text-3xl sm:text-4xl font-black italic",
+                                      isPrint ? "text-amber-800" : "text-yellow-400"
+                                    )}>
+                                      {bestP1Name.charAt(0)}
+                                    </div>
+                                  )}
+                                </div>
+
+                                <div className={cn(
+                                  "relative z-20 -mx-3 w-9 h-9 sm:w-10 sm:h-10 rounded-full flex items-center justify-center border-4 font-black text-lg shadow-lg",
+                                  isPrint
+                                    ? "bg-amber-500 border-amber-50 text-white"
+                                    : "bg-yellow-400 border-[#151619] text-black"
+                                )}>
+                                  +
+                                </div>
+
+                                <div className={cn(
+                                  "w-20 h-20 sm:w-24 sm:h-24 md:w-28 md:h-28 rounded-full overflow-hidden border-4 shadow-xl relative z-10",
+                                  isPrint ? "border-amber-600 bg-gray-100" : "border-yellow-400 bg-[#0A0A0A]"
+                                )}>
+                                  {bestP2Img ? (
+                                    <img
+                                      src={bestP2Img}
+                                      alt={bestP2Name}
+                                      className="w-full h-full object-cover object-top"
+                                      referrerPolicy="no-referrer"
+                                    />
+                                  ) : (
+                                    <div className={cn(
+                                      "w-full h-full flex items-center justify-center text-3xl sm:text-4xl font-black italic",
+                                      isPrint ? "text-amber-800" : "text-yellow-400"
+                                    )}>
+                                      {bestP2Name.charAt(0)}
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+
+                            {/* Champion Duo Identity */}
+                            <div className="flex-1 min-w-0 text-center lg:text-left space-y-2">
+                              <div className={cn(
+                                "inline-flex items-center gap-1.5 text-[11px] font-mono font-bold uppercase tracking-widest",
+                                isPrint ? "text-amber-800" : "text-yellow-400"
+                              )}>
+                                <Trophy size={14} />
+                                <span>Champion Duo · #1 Best Partnership</span>
+                                {bestDuo.isMutualBest && (
+                                  <span className={isPrint ? "text-amber-700" : "text-[#F27D26]"}>· Mutual Best</span>
+                                )}
+                              </div>
+                              <h4 className={cn(
+                                "font-black tracking-tight leading-tight break-words",
+                                getAdaptiveNameClass(`${bestP1Name} + ${bestP2Name}`, 'summary'),
+                                isPrint ? "text-black" : "text-white"
+                              )}>
+                                {bestP1Name}{' '}
+                                <span className={isPrint ? "text-amber-600" : "text-yellow-400"}>+</span>{' '}
+                                {bestP2Name}
+                              </h4>
+                              <p className={cn(
+                                "text-xs font-mono tabular-nums",
+                                isPrint ? "text-gray-700" : "text-[#A1A5AC]"
+                              )}>
+                                Synergy {bestDuo.synergyRating}/100
+                                {bestDuo.chemistryLift !== undefined && (
+                                  <> · Lift {bestDuo.chemistryLift > 0 ? `+${bestDuo.chemistryLift}` : bestDuo.chemistryLift}</>
+                                )}
+                                {bestDuo.pointSharePct !== undefined && (
+                                  <> · Point Share {bestDuo.pointSharePct.toFixed(1)}%</>
+                                )}
+                                {bestDuo.cleanSweeps > 0 && (
+                                  <> · {bestDuo.cleanSweeps} Clean Sweep</>
+                                )}
+                              </p>
+                            </div>
+
+                            {/* 4 Essential Metrics Strip */}
+                            <div className={cn(
+                              "grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-2 xl:grid-cols-4 rounded-2xl border divide-y sm:divide-y-0 sm:divide-x lg:divide-y lg:divide-x-0 xl:divide-y-0 xl:divide-x shrink-0",
+                              isPrint
+                                ? "bg-white border-amber-300 divide-amber-200"
+                                : "bg-[#0A0A0A]/80 border-[#2A2B2F] divide-[#2A2B2F]"
+                            )}>
+                              <div className="px-4 py-3 text-center">
+                                <p className={cn("text-[10px] font-mono uppercase tracking-wider", isPrint ? "text-gray-500" : "text-[#8E9299]")}>Record</p>
+                                <p className={cn("text-lg font-black font-mono tabular-nums mt-0.5", isPrint ? "text-emerald-700" : "text-emerald-400")}>
+                                  {bestDuo.wins}W-{bestDuo.losses}L
+                                </p>
+                                <p className={cn("text-[10px] font-mono tabular-nums", isPrint ? "text-gray-600" : "text-[#8E9299]")}>
+                                  {bestDuo.winRate}% Win
+                                </p>
+                              </div>
+                              <div className="px-4 py-3 text-center">
+                                <p className={cn("text-[10px] font-mono uppercase tracking-wider", isPrint ? "text-gray-500" : "text-[#8E9299]")}>Sets</p>
+                                <p className={cn("text-lg font-black font-mono tabular-nums mt-0.5", isPrint ? "text-black" : "text-white")}>
+                                  {bestDuo.setsFor}-{bestDuo.setsAgainst}
+                                </p>
+                                <p className={cn("text-[10px] font-mono tabular-nums", bestDuo.setDiff >= 0 ? (isPrint ? "text-emerald-700" : "text-emerald-400") : "text-rose-400")}>
+                                  SD {bestDuo.setDiff > 0 ? `+${bestDuo.setDiff}` : bestDuo.setDiff}
+                                </p>
+                              </div>
+                              <div className="px-4 py-3 text-center">
+                                <p className={cn("text-[10px] font-mono uppercase tracking-wider", isPrint ? "text-gray-500" : "text-[#8E9299]")}>Rally Diff</p>
+                                <p className={cn("text-lg font-black font-mono tabular-nums mt-0.5", bestDuo.rallyDiff >= 0 ? (isPrint ? "text-teal-700" : "text-teal-400") : "text-rose-400")}>
+                                  {bestDuo.rallyDiff > 0 ? `+${bestDuo.rallyDiff}` : bestDuo.rallyDiff}
+                                </p>
+                                <p className={cn("text-[10px] font-mono tabular-nums", isPrint ? "text-gray-600" : "text-[#8E9299]")}>
+                                  {bestDuo.rallyFor}-{bestDuo.rallyAgainst}
+                                </p>
+                              </div>
+                              <div className="px-4 py-3 text-center">
+                                <p className={cn("text-[10px] font-mono uppercase tracking-wider", isPrint ? "text-gray-500" : "text-[#8E9299]")}>Synergy</p>
+                                <p className={cn("text-lg font-black font-mono tabular-nums mt-0.5", isPrint ? "text-amber-700" : "text-amber-400")}>
+                                  {bestDuo.synergyRating}
+                                </p>
+                                <p className={cn("text-[10px] font-mono", isPrint ? "text-gray-600" : "text-[#8E9299]")}>
+                                  out of 100
+                                </p>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Runner-Up & Other Duos */}
+                        {remainingDuos.length > 0 && (
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                            {remainingDuos.map((duo, idx) => {
+                              const dP1Name = getDisplayName(duo.p1Id ?? 0, duo.p1Name);
+                              const dP2Name = getDisplayName(duo.p2Id ?? 0, duo.p2Name);
+                              const dP1Img = getDisplayImage(duo.p1Id ?? 0, duo.p1Name);
+                              const dP2Img = getDisplayImage(duo.p2Id ?? 0, duo.p2Name);
+                              const isRunnerUp = idx === 0;
+
+                              return (
+                                <div
+                                  key={`${duo.p1Id ?? duo.p1Name}-${duo.p2Id ?? duo.p2Name}`}
+                                  className={cn(
+                                    "rounded-2xl border p-4 flex items-center gap-4 transition-colors",
+                                    isRunnerUp
+                                      ? isPrint
+                                        ? "bg-slate-50 border-slate-400 text-black"
+                                        : "bg-gradient-to-br from-slate-400/10 via-[#151619] to-[#0A0A0A] border-slate-400/35 text-white"
+                                      : isPrint
+                                        ? "bg-white border-gray-200 text-black"
+                                        : "bg-[#151619] border-[#2A2B2F] text-white"
+                                  )}
+                                >
+                                  <div className="flex items-center shrink-0">
+                                    <div className={cn(
+                                      "w-11 h-11 rounded-full overflow-hidden border-2 relative z-10 flex items-center justify-center text-xs font-black",
+                                      isRunnerUp
+                                        ? isPrint ? "border-slate-500 bg-slate-100 text-slate-700" : "border-slate-300 bg-[#0A0A0A] text-slate-300"
+                                        : isPrint ? "border-gray-300 bg-gray-100 text-gray-600" : "border-[#3A3B3F] bg-[#0A0A0A] text-[#8E9299]"
+                                    )}>
+                                      {dP1Img ? (
+                                        <img src={dP1Img} alt={dP1Name} className="w-full h-full object-cover object-top" referrerPolicy="no-referrer" />
+                                      ) : (
+                                        dP1Name.charAt(0)
+                                      )}
+                                    </div>
+                                    <div className={cn(
+                                      "-ml-3 w-11 h-11 rounded-full overflow-hidden border-2 relative z-0 flex items-center justify-center text-xs font-black",
+                                      isRunnerUp
+                                        ? isPrint ? "border-slate-500 bg-slate-100 text-slate-700" : "border-slate-300 bg-[#0A0A0A] text-slate-300"
+                                        : isPrint ? "border-gray-300 bg-gray-100 text-gray-600" : "border-[#3A3B3F] bg-[#0A0A0A] text-[#8E9299]"
+                                    )}>
+                                      {dP2Img ? (
+                                        <img src={dP2Img} alt={dP2Name} className="w-full h-full object-cover object-top" referrerPolicy="no-referrer" />
+                                      ) : (
+                                        dP2Name.charAt(0)
+                                      )}
+                                    </div>
+                                  </div>
+
+                                  <div className="flex-1 min-w-0 space-y-1">
+                                    <p className={cn(
+                                      "text-[10px] font-mono uppercase tracking-wider font-bold flex items-center gap-1",
+                                      isRunnerUp
+                                        ? isPrint ? "text-slate-600" : "text-slate-300"
+                                        : isPrint ? "text-gray-500" : "text-[#8E9299]"
+                                    )}>
+                                      {isRunnerUp && <Award size={12} />}
+                                      #{duo.rank} {isRunnerUp ? 'Runner-Up Duo' : 'Pairing'}
+                                      {duo.isMutualBest && (
+                                        <span className={isPrint ? "text-amber-700" : "text-[#F27D26]"}>· Mutual Best</span>
+                                      )}
+                                    </p>
+                                    <p className="text-sm sm:text-base font-black leading-snug break-words">
+                                      {dP1Name}{' '}
+                                      <span className={isPrint ? "text-gray-500" : "text-[#8E9299]"}>+</span>{' '}
+                                      {dP2Name}
+                                    </p>
+                                    <p className={cn(
+                                      "text-[11px] font-mono tabular-nums",
+                                      isPrint ? "text-gray-700" : "text-[#A1A5AC]"
+                                    )}>
+                                      <span className={isPrint ? "font-bold text-emerald-700" : "font-bold text-emerald-400"}>
+                                        {duo.wins}W-{duo.losses}L ({duo.winRate}%)
+                                      </span>
+                                      {' · '}Sets {duo.setsFor}-{duo.setsAgainst}
+                                      {' · '}
+                                      <span className={duo.rallyDiff >= 0 ? (isPrint ? "font-bold text-teal-700" : "font-bold text-teal-400") : "font-bold text-rose-400"}>
+                                        RPD {duo.rallyDiff > 0 ? `+${duo.rallyDiff}` : duo.rallyDiff}
+                                      </span>
+                                      {' · '}Syn {duo.synergyRating}
+                                    </p>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
+
+                  {/* Essential Standings Table (matching StandingsView ranking & core columns, all formats) */}
+                  {allStats.length > 0 && (
+                    <div className="space-y-3">
+                      <div className="flex flex-wrap items-baseline justify-between gap-2 px-1">
+                        <div>
+                          <h4 className={cn(
+                            "text-base sm:text-lg font-black tracking-tight",
+                            themeMode === 'print' ? "text-black" : "text-white"
+                          )}>
+                            Standings Table
+                          </h4>
+                          <p className={cn(
+                            "text-[11px]",
+                            themeMode === 'print' ? "text-gray-600" : "text-[#8E9299]"
+                          )}>
+                            টুর্নামেন্টের মূল স্ট্যান্ডিংস ও প্রয়োজনীয় পরিসংখ্যান
+                          </p>
+                        </div>
+                        <span className={cn(
+                          "text-[11px] font-mono tabular-nums font-bold",
+                          themeMode === 'print' ? "text-gray-600" : "text-[#8E9299]"
+                        )}>
+                          {allStats.length} Players
+                        </span>
+                      </div>
+
+                      <div className={cn(
+                        "rounded-2xl border overflow-hidden",
+                        themeMode === 'print' ? "bg-white border-gray-300" : "bg-[#151619] border-[#2A2B2F]"
+                      )}>
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-left border-collapse min-w-[640px]">
+                            <thead>
+                              <tr className={cn(
+                                "border-b text-[10px] font-mono uppercase tracking-wider font-bold",
+                                themeMode === 'print'
+                                  ? "bg-gray-100 border-gray-300 text-gray-600"
+                                  : "bg-[#0A0A0A] border-[#2A2B2F] text-[#8E9299]"
+                              )}>
+                                <th className="py-3 px-3 text-center w-16">Rank</th>
+                                <th className="py-3 px-3">Player</th>
+                                <th className="py-3 px-2 text-center w-12">P</th>
+                                <th className="py-3 px-2 text-center w-20">{hasAnyDraws ? 'W-L-D' : 'W-L'}</th>
+                                <th className="py-3 px-2 text-center w-16">Win%</th>
+                                <th className="py-3 px-2 text-center w-16">MP</th>
+                                <th className="py-3 px-2 text-center w-20">Sets</th>
+                                <th className="py-3 px-2 text-center w-16">SD</th>
+                                <th className="py-3 px-4 text-right w-24">RPD</th>
+                              </tr>
+                            </thead>
+                            <tbody className={cn(
+                              "divide-y text-xs",
+                              themeMode === 'print' ? "divide-gray-200" : "divide-[#2A2B2F]/70"
+                            )}>
+                              {allStats.map((s, idx) => {
+                                const rank = idx + 1;
+                                const sDisplayName = getDisplayName(s.id, s.name);
+                                const sImg = getDisplayImage(s.id, s.name);
+                                const sGroup = clubInfo[s.name.toLowerCase()]?.group;
+                                const isPrint = themeMode === 'print';
+                                const rankBadgeCls =
+                                  rank === 1
+                                    ? isPrint
+                                      ? "bg-yellow-100 text-yellow-800 border-yellow-400"
+                                      : "bg-yellow-500/20 text-yellow-300 border-yellow-500/40"
+                                    : rank === 2
+                                      ? isPrint
+                                        ? "bg-slate-200 text-slate-800 border-slate-400"
+                                        : "bg-slate-400/20 text-slate-200 border-slate-400/40"
+                                      : rank === 3
+                                        ? isPrint
+                                          ? "bg-orange-100 text-orange-800 border-orange-400"
+                                          : "bg-amber-600/20 text-amber-300 border-amber-500/40"
+                                        : isPrint
+                                          ? "bg-gray-100 text-gray-700 border-gray-300"
+                                          : "bg-[#0A0A0A] text-[#8E9299] border-[#2A2B2F]";
+
+                                return (
+                                  <tr
+                                    key={s.id}
+                                    className={cn(
+                                      "transition-colors",
+                                      isPrint ? "hover:bg-gray-50" : "hover:bg-white/[0.02]"
+                                    )}
+                                  >
+                                    <td className="py-3 px-3 text-center">
+                                      <span className={cn(
+                                        "inline-flex items-center justify-center w-8 h-6 rounded-md border text-[11px] font-mono font-black tabular-nums",
+                                        rankBadgeCls
+                                      )}>
+                                        #{rank}
+                                      </span>
+                                    </td>
+                                    <td className="py-3 px-3">
+                                      <div className="flex items-center gap-2.5 min-w-0">
+                                        <div className={cn(
+                                          "w-8 h-8 rounded-full overflow-hidden border shrink-0 flex items-center justify-center text-[11px] font-black italic",
+                                          rank === 1
+                                            ? isPrint ? "border-amber-500 bg-amber-50 text-amber-800" : "border-yellow-400/70 bg-[#0A0A0A] text-yellow-400"
+                                            : rank === 2
+                                              ? isPrint ? "border-slate-400 bg-slate-100 text-slate-700" : "border-slate-400/60 bg-[#0A0A0A] text-slate-300"
+                                              : rank === 3
+                                                ? isPrint ? "border-orange-400 bg-orange-50 text-orange-800" : "border-amber-600/60 bg-[#0A0A0A] text-amber-500"
+                                                : isPrint ? "border-gray-300 bg-gray-100 text-gray-600" : "border-[#2A2B2F] bg-[#0A0A0A] text-[#8E9299]"
+                                        )}>
+                                          {sImg ? (
+                                            <img src={sImg} alt={sDisplayName} className="w-full h-full object-cover object-top" referrerPolicy="no-referrer" />
+                                          ) : (
+                                            sDisplayName.charAt(0)
+                                          )}
+                                        </div>
+                                        <div className="min-w-0">
+                                          <p className={cn(
+                                            "font-bold leading-snug break-words",
+                                            isPrint ? "text-black" : "text-white"
+                                          )}>
+                                            {sDisplayName}
+                                          </p>
+                                          {sGroup && (
+                                            <p className={cn(
+                                              "text-[10px] font-mono uppercase tracking-wider truncate",
+                                              isPrint ? "text-amber-700" : "text-[#F27D26]"
+                                            )}>
+                                              {sGroup}
+                                            </p>
+                                          )}
+                                        </div>
+                                      </div>
+                                    </td>
+                                    <td className={cn(
+                                      "py-3 px-2 text-center font-mono font-bold tabular-nums",
+                                      isPrint ? "text-gray-700" : "text-[#A1A5AC]"
+                                    )}>
+                                      {s.played}
+                                    </td>
+                                    <td className={cn(
+                                      "py-3 px-2 text-center font-mono font-bold tabular-nums whitespace-nowrap",
+                                      isPrint ? "text-emerald-700" : "text-emerald-400"
+                                    )}>
+                                      {hasAnyDraws ? `${s.wins}-${s.losses}-${s.draws}` : `${s.wins}-${s.losses}`}
+                                    </td>
+                                    <td className={cn(
+                                      "py-3 px-2 text-center font-mono font-bold tabular-nums",
+                                      isPrint ? "text-gray-800" : "text-[#E5E7EB]"
+                                    )}>
+                                      {s.winRate}%
+                                    </td>
+                                    <td className={cn(
+                                      "py-3 px-2 text-center font-mono font-black tabular-nums",
+                                      isPrint ? "text-orange-700" : "text-[#F27D26]"
+                                    )}>
+                                      {s.score}
+                                    </td>
+                                    <td className={cn(
+                                      "py-3 px-2 text-center font-mono tabular-nums whitespace-nowrap",
+                                      isPrint ? "text-gray-700" : "text-[#A1A5AC]"
+                                    )}>
+                                      {s.pointsFor}-{s.pointsAgainst}
+                                    </td>
+                                    <td className={cn(
+                                      "py-3 px-2 text-center font-mono font-bold tabular-nums whitespace-nowrap",
+                                      s.pointsDiff > 0
+                                        ? isPrint ? "text-emerald-700" : "text-emerald-400"
+                                        : s.pointsDiff < 0
+                                          ? isPrint ? "text-rose-700" : "text-rose-400"
+                                          : isPrint ? "text-gray-500" : "text-[#8E9299]"
+                                    )}>
+                                      {s.pointsDiff > 0 ? `+${s.pointsDiff}` : s.pointsDiff}
+                                    </td>
+                                    <td className="py-3 px-4 text-right font-mono tabular-nums whitespace-nowrap">
+                                      <div className={cn(
+                                        "font-bold",
+                                        s.rallyPointsDiff > 0
+                                          ? isPrint ? "text-teal-700" : "text-teal-400"
+                                          : s.rallyPointsDiff < 0
+                                            ? isPrint ? "text-rose-700" : "text-rose-400"
+                                            : isPrint ? "text-gray-500" : "text-[#8E9299]"
+                                      )}>
+                                        {s.rallyPointsDiff > 0 ? `+${s.rallyPointsDiff}` : s.rallyPointsDiff}
+                                      </div>
+                                      <div className={cn(
+                                        "text-[10px]",
+                                        isPrint ? "text-gray-500" : "text-[#6B7280]"
+                                      )}>
+                                        {s.rallyPointsFor}-{s.rallyPointsAgainst}
+                                      </div>
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Special Awards & Recognition Row */}
+              {specialAwards.length > 0 && (
+                <div className="mt-12 space-y-3">
+                  <div className="text-center">
+                    <h3 className={cn(
+                      "text-[10px] font-mono uppercase tracking-[0.3em] font-bold",
+                      themeMode === 'print' ? "text-gray-600" : "text-[#8E9299]"
+                    )}>
+                      Tournament Honors &amp; Special Awards
+                    </h3>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                    {specialAwards.map(aw => (
+                      <div
+                        key={aw.label}
+                        className={cn(
+                          "rounded-2xl border p-4 space-y-1.5 relative overflow-hidden",
+                          themeMode === 'print' ? "bg-gray-50 border-gray-300 text-black" : "bg-[#151619] border-[#2A2B2F] text-white"
+                        )}
+                      >
+                        <div className="w-7 h-1 rounded-full" style={{ backgroundColor: aw.accent }} />
+                        <p className={cn("text-[10px] font-mono uppercase tracking-wider font-bold", themeMode === 'print' ? "text-gray-500" : "text-[#8E9299]")}>
+                          {aw.label}
+                        </p>
+                        <p className={cn("font-black", getAdaptiveNameClass(aw.value, 'award'))}>{aw.value}</p>
+                        <p className="text-[11px] font-mono font-bold" style={{ color: aw.accent }}>
+                          {aw.sub}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Tournament Summary Stats (Accurate Rally Totals) */}
               <div className={cn(
-                "mt-16 grid grid-cols-2 md:grid-cols-4 gap-6 border-t pt-12",
+                "mt-12 grid grid-cols-2 md:grid-cols-4 gap-6 border-t pt-10",
                 themeMode === 'print' ? "border-gray-200" : "border-[#2A2B2F]/50"
               )}>
                 <div className="text-center group">
-                  <p className={cn("text-[10px] font-black uppercase tracking-[0.3em] mb-2 transition-colors", themeMode === 'print' ? "text-gray-500" : "text-[#8E9299] group-hover:text-[#F27D26]")}>Total Matches</p>
-                  <p className={cn("text-3xl font-black italic", themeMode === 'print' ? "text-black" : "text-white")}>{matches.filter(m => m.status === 'completed').length}</p>
+                  <p className={cn("text-[10px] font-black uppercase tracking-[0.25em] mb-2", themeMode === 'print' ? "text-gray-500" : "text-[#8E9299]")}>Completed Matches</p>
+                  <p className={cn("text-3xl font-black italic", themeMode === 'print' ? "text-black" : "text-white")}>{completedTournamentMatches.length}</p>
                 </div>
                 <div className="text-center group">
-                  <p className={cn("text-[10px] font-black uppercase tracking-[0.3em] mb-2 transition-colors", themeMode === 'print' ? "text-gray-500" : "text-[#8E9299] group-hover:text-[#F27D26]")}>Total Points Scored</p>
-                  <p className={cn("text-3xl font-black italic", themeMode === 'print' ? "text-black" : "text-white")}>{matches.reduce((acc, m) => acc + m.score1 + m.score2, 0)}</p>
+                  <p className={cn("text-[10px] font-black uppercase tracking-[0.25em] mb-2", themeMode === 'print' ? "text-gray-500" : "text-[#8E9299]")}>Total Rally Points</p>
+                  <p className={cn("text-3xl font-black italic", themeMode === 'print' ? "text-black" : "text-white")}>{totalRallyPoints}</p>
                 </div>
                 <div className="text-center group">
-                  <p className={cn("text-[10px] font-black uppercase tracking-[0.3em] mb-2 transition-colors", themeMode === 'print' ? "text-gray-500" : "text-[#8E9299] group-hover:text-[#F27D26]")}>Avg Score/Match</p>
-                  <p className={cn("text-3xl font-black italic", themeMode === 'print' ? "text-black" : "text-white")}>
-                    {(matches.filter(m => m.status === 'completed').reduce((acc, m) => acc + m.score1 + m.score2, 0) / 
-                      (matches.filter(m => m.status === 'completed').length || 1)).toFixed(1)}
-                  </p>
+                  <p className={cn("text-[10px] font-black uppercase tracking-[0.25em] mb-2", themeMode === 'print' ? "text-gray-500" : "text-[#8E9299]")}>Avg Pts / Match</p>
+                  <p className={cn("text-3xl font-black italic", themeMode === 'print' ? "text-black" : "text-white")}>{avgRallyPerMatch}</p>
                 </div>
                 <div className="text-center group">
-                  <p className={cn("text-[10px] font-black uppercase tracking-[0.3em] mb-2 transition-colors", themeMode === 'print' ? "text-gray-500" : "text-[#8E9299] group-hover:text-[#F27D26]")}>Tournament MVP</p>
-                  <p className={cn("text-3xl font-black italic", themeMode === 'print' ? "text-black" : "text-[#F27D26] drop-shadow-[0_0_10px_rgba(242,125,38,0.3)]")}>{allStats[0]?.name || 'N/A'}</p>
+                  <p className={cn("text-[10px] font-black uppercase tracking-[0.25em] mb-2", themeMode === 'print' ? "text-gray-500" : "text-[#8E9299]")}>Champion / MVP</p>
+                  {(() => {
+                    const champDisplayName = allStats[0] ? getDisplayName(allStats[0].id, allStats[0].name) : 'N/A';
+                    return (
+                      <p className={cn("font-black italic max-w-full", getAdaptiveNameClass(champDisplayName === 'N/A' ? '' : champDisplayName, 'summary'), themeMode === 'print' ? "text-black" : "text-[#F27D26]")}>{champDisplayName}</p>
+                    );
+                  })()}
                 </div>
               </div>
             </motion.div>
@@ -3896,7 +5013,7 @@ function PodiumView({ tournament, players, matches }: { tournament: Tournament; 
                   onChange={setVsP1}
                   options={players.sort((a, b) => a.name.localeCompare(b.name)).map(p => ({
                     value: p.id?.toString() || '',
-                    label: p.name
+                    label: p.id ? getDisplayName(p.id, p.name) : p.name
                   }))}
                 />
                 <SearchableSelect 
@@ -3906,7 +5023,7 @@ function PodiumView({ tournament, players, matches }: { tournament: Tournament; 
                   onChange={setVsP2}
                   options={players.sort((a, b) => a.name.localeCompare(b.name)).map(p => ({
                     value: p.id?.toString() || '',
-                    label: p.name
+                    label: p.id ? getDisplayName(p.id, p.name) : p.name
                   }))}
                 />
               </div>
@@ -3924,35 +5041,47 @@ function PodiumView({ tournament, players, matches }: { tournament: Tournament; 
                   
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-8 lg:gap-24">
                     {/* Player 1 */}
-                    <HeroCard 
-                      player={getPlayerStats(players.find(p => p.id?.toString() === vsP1)!)} 
-                      index={-1} 
-                      image={playerImages[parseInt(vsP1)] || clubInfo[players.find(p => p.id?.toString() === vsP1)?.name.toLowerCase() || '']?.photo} 
-                      clubPlayer={clubInfo[players.find(p => p.id?.toString() === vsP1)?.name.toLowerCase() || '']}
-                      onImageUpload={(e) => handleImageUpload(parseInt(vsP1), e)}
-                      onImageRemove={(e) => handleRemoveImage(parseInt(vsP1), e)}
-                      getRankColor={() => themeMode === 'print' ? 'from-gray-100 to-gray-200' : 'from-blue-500 to-blue-700'}
-                      getRankIcon={() => <Swords className={themeMode === 'print' ? "text-black" : "text-blue-400"} size={32} />}
-                      heroTitle="CHALLENGER A"
-                      isCapturing={isCapturing}
-                      themeMode={themeMode}
-                      tournament={tournament}
-                    />
+                    {(() => {
+                      const p1 = players.find(p => p.id?.toString() === vsP1)!;
+                      const p1Stats = getPlayerStats(p1);
+                      return (
+                        <HeroCard 
+                          player={{ ...p1Stats, name: getDisplayName(p1Stats.id, p1Stats.name) }} 
+                          index={-1} 
+                          image={getDisplayImage(p1Stats.id, p1.name)} 
+                          clubPlayer={clubInfo[p1.name.toLowerCase()]}
+                          onImageUpload={(e) => handleImageUpload(parseInt(vsP1), e)}
+                          onImageRemove={(e) => handleRemoveImage(parseInt(vsP1), e)}
+                          getRankColor={() => themeMode === 'print' ? 'from-gray-100 to-gray-200' : 'from-blue-500 to-blue-700'}
+                          getRankIcon={() => <Swords className={themeMode === 'print' ? "text-black" : "text-blue-400"} size={32} />}
+                          heroTitle="CHALLENGER A"
+                          isCapturing={isCapturing}
+                          themeMode={themeMode}
+                          tournament={{ ...tournament, name: displayTournamentName }}
+                        />
+                      );
+                    })()}
                     {/* Player 2 */}
-                    <HeroCard 
-                      player={getPlayerStats(players.find(p => p.id?.toString() === vsP2)!)} 
-                      index={-1} 
-                      image={playerImages[parseInt(vsP2)] || clubInfo[players.find(p => p.id?.toString() === vsP2)?.name.toLowerCase() || '']?.photo} 
-                      clubPlayer={clubInfo[players.find(p => p.id?.toString() === vsP2)?.name.toLowerCase() || '']}
-                      onImageUpload={(e) => handleImageUpload(parseInt(vsP2), e)}
-                      onImageRemove={(e) => handleRemoveImage(parseInt(vsP2), e)}
-                      getRankColor={() => themeMode === 'print' ? 'from-gray-100 to-gray-200' : 'from-red-500 to-red-700'}
-                      getRankIcon={() => <Swords className={themeMode === 'print' ? "text-black" : "text-red-400"} size={32} />}
-                      heroTitle="CHALLENGER B"
-                      isCapturing={isCapturing}
-                      themeMode={themeMode}
-                      tournament={tournament}
-                    />
+                    {(() => {
+                      const p2 = players.find(p => p.id?.toString() === vsP2)!;
+                      const p2Stats = getPlayerStats(p2);
+                      return (
+                        <HeroCard 
+                          player={{ ...p2Stats, name: getDisplayName(p2Stats.id, p2Stats.name) }} 
+                          index={-1} 
+                          image={getDisplayImage(p2Stats.id, p2.name)} 
+                          clubPlayer={clubInfo[p2.name.toLowerCase()]}
+                          onImageUpload={(e) => handleImageUpload(parseInt(vsP2), e)}
+                          onImageRemove={(e) => handleRemoveImage(parseInt(vsP2), e)}
+                          getRankColor={() => themeMode === 'print' ? 'from-gray-100 to-gray-200' : 'from-red-500 to-red-700'}
+                          getRankIcon={() => <Swords className={themeMode === 'print' ? "text-black" : "text-red-400"} size={32} />}
+                          heroTitle="CHALLENGER B"
+                          isCapturing={isCapturing}
+                          themeMode={themeMode}
+                          tournament={{ ...tournament, name: displayTournamentName }}
+                        />
+                      );
+                    })()}
                   </div>
 
                   {/* Versus Comparison Table */}
@@ -4021,6 +5150,367 @@ function PodiumView({ tournament, players, matches }: { tournament: Tournament; 
           <p className={cn("text-[10px] font-mono uppercase tracking-[0.5em]", themeMode === 'print' ? "text-gray-400" : "text-[#8E9299]")}>Tournament Hall of Fame • Generated {format(new Date(), 'MMM d, yyyy')}</p>
         </div>
       </div>
+      )}
+
+      {/* Full Podium Poster Image Preview Modal */}
+      {podiumPreview && (
+        <div className="no-print fixed inset-0 bg-black/85 backdrop-blur-md z-50 flex items-center justify-center p-3 sm:p-6 animate-in fade-in duration-150">
+          <div className="bg-[#151619] border border-[#2A2B2F] rounded-2xl w-full max-w-5xl max-h-[92vh] flex flex-col shadow-2xl overflow-hidden">
+            <div className="p-4 border-b border-[#2A2B2F] flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm sm:text-base font-bold text-white">
+                  Podium আনক্রপড ইমেজ প্রিভিউ {podiumPreview.width > 0 ? `(${podiumPreview.width}×${podiumPreview.height}px)` : ''}
+                </h3>
+                <p className="text-[11px] text-[#8E9299]">
+                  মোবাইলে ইমেজটির ওপর চেপে ধরেও Save/Share করতে পারবেন।
+                </p>
+              </div>
+              <div className="flex items-center gap-2 flex-wrap">
+                {viewMode === 'podium' && (
+                  <div className="flex bg-[#0A0A0A] p-0.5 rounded-lg border border-[#2A2B2F]">
+                    <button
+                      type="button"
+                      onClick={() => refreshPodiumPreview('epic')}
+                      disabled={isCapturing}
+                      className={cn(
+                        'px-2.5 py-1 text-[10px] font-bold uppercase rounded transition-colors',
+                        podiumPreview.theme === 'epic' ? 'bg-[#2A2B2F] text-white' : 'text-[#8E9299] hover:text-white'
+                      )}
+                    >
+                      Dark
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => refreshPodiumPreview('print')}
+                      disabled={isCapturing}
+                      className={cn(
+                        'px-2.5 py-1 text-[10px] font-bold uppercase rounded transition-colors',
+                        podiumPreview.theme === 'print' ? 'bg-white text-black' : 'text-[#8E9299] hover:text-white'
+                      )}
+                    >
+                      Print
+                    </button>
+                  </div>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    URL.revokeObjectURL(podiumPreview.url);
+                    setPodiumPreview(null);
+                  }}
+                  className="p-1.5 rounded-lg bg-[#2A2B2F] text-[#8E9299] hover:text-white"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+            </div>
+
+            {viewMode === 'podium' && (
+              <div className="px-4 py-2.5 border-b border-[#2A2B2F] bg-[#0F1013] flex items-center gap-2 overflow-x-auto">
+                {PODIUM_TEMPLATES.map(tpl => {
+                  const active = podiumPreview.template === tpl.id;
+                  return (
+                    <button
+                      key={tpl.id}
+                      type="button"
+                      disabled={isCapturing}
+                      onClick={() => refreshPodiumPreview(podiumPreview.theme, tpl.id)}
+                      className={cn(
+                        "px-3 py-1.5 rounded-lg border text-[11px] font-bold whitespace-nowrap shrink-0 flex items-center gap-2 transition-colors disabled:opacity-50",
+                        active
+                          ? "bg-[#F27D26]/15 border-[#F27D26] text-white"
+                          : "bg-[#151619] border-[#2A2B2F] text-[#A1A5AC] hover:text-white"
+                      )}
+                    >
+                      <span
+                        className="w-2.5 h-2.5 rounded-sm border border-white/20"
+                        style={{ backgroundColor: (podiumPreview.theme === 'print' ? tpl.swatchPrint : tpl.swatchDark)[2] }}
+                      />
+                      {tpl.nameBn}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            <div className="flex-1 overflow-auto p-3 sm:p-5 bg-[#0A0A0A] flex items-start justify-center">
+              <img
+                src={podiumPreview.url}
+                alt={`${displayTournamentName} Podium`}
+                className="max-w-full h-auto rounded-xl border border-[#2A2B2F] shadow-xl"
+              />
+            </div>
+
+            <div className="p-3 sm:p-4 border-t border-[#2A2B2F] flex flex-wrap items-center justify-end gap-2 bg-[#151619]">
+              {viewMode === 'podium' && (
+                <button
+                  type="button"
+                  onClick={() => printPosterBlobOnA4(podiumPreview.blob)}
+                  className="h-9 px-3.5 rounded-lg bg-[#2A2B2F] hover:bg-[#3A3B3F] text-white font-bold text-xs flex items-center gap-1.5"
+                >
+                  <Printer size={14} className="text-[#F27D26]" /> Print A4
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+                      await navigator.clipboard.write([new ClipboardItem({ 'image/png': podiumPreview.blob })]);
+                      showPodiumToast('পোডিয়াম ইমেজ ক্লিপবোর্ডে কপি হয়েছে!');
+                      return;
+                    }
+                    throw new Error('unsupported');
+                  } catch {
+                    triggerBlobDownload(podiumPreview.blob, podiumPreview.fileName);
+                    showPodiumToast('ব্রাউজারে ইমেজ কপি সাপোর্ট না থাকায় PNG সেভ করা হয়েছে।');
+                  }
+                }}
+                className="h-9 px-3.5 rounded-lg bg-[#2A2B2F] hover:bg-[#3A3B3F] text-white font-bold text-xs flex items-center gap-1.5"
+              >
+                <CheckSquare size={14} /> Copy Image
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  triggerBlobDownload(podiumPreview.blob, podiumPreview.fileName);
+                  showPodiumToast('A4 পূর্ণ HD পোডিয়াম PNG সেভ হয়েছে!');
+                }}
+                className="h-9 px-3.5 rounded-lg bg-[#2A2B2F] hover:bg-[#3A3B3F] text-white font-bold text-xs flex items-center gap-1.5"
+              >
+                <Download size={14} /> Save PNG
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const file = new File([podiumPreview.blob], podiumPreview.fileName, { type: 'image/png' });
+                  try {
+                    if (navigator.share && navigator.canShare?.({ files: [file] })) {
+                      await navigator.share({
+                        files: [file],
+                        title: `${displayTournamentName} - Hall of Fame`,
+                      });
+                      return;
+                    }
+                  } catch (e: any) {
+                    if (e?.name === 'AbortError') return;
+                  }
+                  triggerBlobDownload(podiumPreview.blob, podiumPreview.fileName);
+                  showPodiumToast('শেয়ার সাপোর্ট না থাকায় PNG সেভ করা হয়েছে।');
+                }}
+                className="h-9 px-4 rounded-lg bg-[#F27D26] hover:bg-[#ff8a34] text-white font-bold text-xs flex items-center gap-1.5"
+              >
+                <Share2 size={14} /> Share PNG
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Temporary Print/Poster Edit Modal (Non-persistent) */}
+      {showPrintEditModal && (
+        <div className="no-print fixed inset-0 bg-black/85 backdrop-blur-md z-50 flex items-center justify-center p-3 sm:p-6 animate-in fade-in duration-150">
+          <div className="bg-[#151619] border border-[#2A2B2F] rounded-2xl w-full max-w-2xl max-h-[90vh] flex flex-col shadow-2xl overflow-hidden">
+            <div className="p-4 sm:p-5 border-b border-[#2A2B2F] flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold text-white flex items-center gap-2">
+                  <Edit2 size={16} className="text-[#F27D26]" />
+                  প্রিন্ট ও পোস্টারের জন্য সাময়িক ইডিট
+                </h3>
+                <p className="text-[11px] text-[#8E9299] mt-1 leading-relaxed">
+                  এখানে করা পরিবর্তন আসল ডাটাবেস পরিবর্তন করবে না। শুধু প্রিন্ট/ইমেজের জন্য দেখানো হবে—পরের বার Podium ওপেন করলে আবার আসল নাম ও ছবি দেখাবে।
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowPrintEditModal(false)}
+                className="p-1.5 rounded-lg bg-[#2A2B2F] text-[#8E9299] hover:text-white shrink-0"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-5">
+              {/* Tournament Name Override */}
+              <div className="bg-[#0A0A0A] border border-[#2A2B2F] rounded-xl p-3.5 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-[10px] font-mono uppercase tracking-widest font-bold text-[#8E9299]">
+                    Tournament Name
+                  </label>
+                  {hasTournamentNameOverride && (
+                    <button
+                      type="button"
+                      onClick={() => setOverrideTournamentName(null)}
+                      className="text-[10px] font-bold text-[#F27D26] hover:text-[#ff9c52] flex items-center gap-1"
+                    >
+                      <RefreshCw size={11} /> Reset
+                    </button>
+                  )}
+                </div>
+                <input
+                  type="text"
+                  value={overrideTournamentName ?? tournament.name}
+                  onChange={e => setOverrideTournamentName(e.target.value)}
+                  placeholder={tournament.name}
+                  className="w-full h-10 px-3 rounded-lg bg-[#151619] border border-[#2A2B2F] focus:border-[#F27D26] focus:outline-none text-sm font-bold text-white"
+                />
+                <p className="text-[10px] text-[#8E9299] truncate">
+                  Original: <span className="text-[#D1D5DB]">{tournament.name}</span>
+                </p>
+              </div>
+
+              {/* Players List */}
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] font-mono uppercase tracking-widest font-bold text-[#8E9299]">
+                    Players ({allStats.length}) — ডাকনাম ও ছবি সাময়িকভাবে বদলান
+                  </span>
+                </div>
+
+                {allStats.map((p, idx) => {
+                  const customName = overridePlayerNames[p.id] ?? '';
+                  const customImg = overridePlayerImages[p.id];
+                  const isPhotoHidden = customImg === HIDE_PHOTO_SENTINEL;
+                  const isPhotoOverridden = customImg !== undefined;
+                  const isNameOverridden = customName.trim().length > 0 && customName.trim() !== p.name.trim();
+                  const hasRowOverride = isNameOverridden || isPhotoOverridden;
+                  const previewImg = getDisplayImage(p.id, p.name);
+                  const previewName = getDisplayName(p.id, p.name);
+
+                  return (
+                    <div
+                      key={p.id}
+                      className={cn(
+                        "bg-[#0A0A0A] border rounded-xl p-3 flex flex-col sm:flex-row sm:items-center gap-3 transition-colors",
+                        hasRowOverride ? "border-[#F27D26]/40" : "border-[#2A2B2F]"
+                      )}
+                    >
+                      <div className="flex items-center gap-3 shrink-0">
+                        <div className="w-12 h-12 rounded-full overflow-hidden border-2 border-[#2A2B2F] bg-[#151619] flex items-center justify-center shrink-0">
+                          {previewImg ? (
+                            <img src={previewImg} alt={previewName} className="w-full h-full object-cover object-top" referrerPolicy="no-referrer" />
+                          ) : (
+                            <span className="text-sm font-black italic text-[#8E9299]">{previewName.charAt(0)}</span>
+                          )}
+                        </div>
+                        <div className="flex flex-col gap-1">
+                          <label className="cursor-pointer px-2 py-1 rounded bg-[#151619] hover:bg-[#2A2B2F] border border-[#2A2B2F] text-[10px] font-bold text-white flex items-center gap-1 justify-center">
+                            <Camera size={11} className="text-[#F27D26]" /> Photo
+                            <input
+                              type="file"
+                              accept="image/*"
+                              className="hidden"
+                              onChange={e => handleTempImageUpload(p.id, e)}
+                            />
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setOverridePlayerImages(prev => {
+                                const next = { ...prev };
+                                if (prev[p.id] === HIDE_PHOTO_SENTINEL) delete next[p.id];
+                                else next[p.id] = HIDE_PHOTO_SENTINEL;
+                                return next;
+                              });
+                            }}
+                            className={cn(
+                              "px-2 py-1 rounded border text-[10px] font-bold transition-colors",
+                              isPhotoHidden
+                                ? "bg-[#F27D26]/20 border-[#F27D26]/40 text-[#F27D26]"
+                                : "bg-[#151619] hover:bg-[#2A2B2F] border-[#2A2B2F] text-[#8E9299] hover:text-white"
+                            )}
+                          >
+                            {isPhotoHidden ? 'Show' : 'Hide'}
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="flex-1 min-w-0 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="text-[10px] text-[#8E9299] truncate">
+                            <span className="font-mono font-bold text-[#F27D26]">#{idx + 1}</span> Original: <span className="text-[#D1D5DB]">{p.name}</span>
+                            {isPhotoOverridden && (
+                              <span className="ml-1.5 text-[9px] font-bold uppercase text-[#F27D26]">
+                                ({isPhotoHidden ? 'Photo Hidden' : 'Temp Photo'})
+                              </span>
+                            )}
+                          </p>
+                          <button
+                            type="button"
+                            disabled={!hasRowOverride}
+                            onClick={() => {
+                              setOverridePlayerNames(prev => {
+                                const next = { ...prev };
+                                delete next[p.id];
+                                return next;
+                              });
+                              setOverridePlayerImages(prev => {
+                                const next = { ...prev };
+                                delete next[p.id];
+                                return next;
+                              });
+                            }}
+                            className={cn(
+                              "text-[10px] font-bold flex items-center gap-1 shrink-0 transition-opacity",
+                              hasRowOverride ? "text-[#F27D26] hover:text-[#ff9c52]" : "text-[#555] cursor-not-allowed"
+                            )}
+                          >
+                            <RefreshCw size={11} /> Reset
+                          </button>
+                        </div>
+                        <input
+                          type="text"
+                          value={customName}
+                          onChange={e => setOverridePlayerNames(prev => ({ ...prev, [p.id]: e.target.value }))}
+                          placeholder={p.name}
+                          className="w-full h-9 px-3 rounded-lg bg-[#151619] border border-[#2A2B2F] focus:border-[#F27D26] focus:outline-none text-xs font-bold text-white placeholder:text-[#555]"
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="p-3 sm:p-4 border-t border-[#2A2B2F] flex flex-wrap items-center justify-between gap-2 bg-[#151619]">
+              <button
+                type="button"
+                disabled={!hasPrintOverrides}
+                onClick={resetPrintOverrides}
+                className={cn(
+                  "h-9 px-3.5 rounded-lg font-bold text-xs flex items-center gap-1.5 border transition-colors",
+                  hasPrintOverrides
+                    ? "bg-[#2A2B2F] hover:bg-[#3A3B3F] text-white border-[#3A3B3F]"
+                    : "bg-[#151619] text-[#555] border-[#2A2B2F] cursor-not-allowed"
+                )}
+              >
+                <RefreshCw size={13} /> Reset All to Original
+              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowPrintEditModal(false);
+                    if (viewMode === 'podium') {
+                      handleShare('preview');
+                    }
+                  }}
+                  className="h-9 px-3.5 rounded-lg bg-[#2A2B2F] hover:bg-[#3A3B3F] text-white font-bold text-xs flex items-center gap-1.5"
+                >
+                  <Eye size={14} className="text-[#F27D26]" /> Preview Image
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowPrintEditModal(false)}
+                  className="h-9 px-4 rounded-lg bg-[#F27D26] hover:bg-[#ff8a34] text-white font-bold text-xs"
+                >
+                  Done
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Image Crop Modal */}
       {cropState.isOpen && (
@@ -4183,7 +5673,8 @@ function HeroCard({ player, index, image, clubPlayer, onImageUpload, onImageRemo
         <div className="p-6 pt-0 relative">
           <div className="text-center mb-6">
             <h3 className={cn(
-              "text-3xl font-black uppercase italic tracking-tighter transition-colors leading-none mb-2",
+              "font-black uppercase italic tracking-tight transition-colors mb-2 break-words",
+              player.name.length > 26 ? "text-lg sm:text-xl leading-tight" : player.name.length > 18 ? "text-xl sm:text-2xl leading-tight" : "text-2xl sm:text-3xl leading-none",
               isPrint ? "text-black" : "text-white group-hover:text-[#F27D26]"
             )}>
               {player.name}
@@ -4948,6 +6439,14 @@ function TournamentDetail({ id, onBack, user, syncToCloud, showConfirm }: { id: 
               players={players || []} 
               matches={matches || []} 
               onPlayerClick={setSelectedPlayerId}
+              renderSynergySection={(ep, em, isPrint) => (
+                <PartnershipSynergySection
+                  players={ep}
+                  matches={em}
+                  isPrint={isPrint}
+                  tournamentName={tournament.name}
+                />
+              )}
             />
           )
         )}
@@ -5532,187 +7031,6 @@ function QuickEntryView({ matches, players, user, syncToCloud, showConfirm, best
             </div>
           )}
         </AnimatePresence>
-      </div>
-    </div>
-  );
-}
-
-function PartnershipSynergySection({
-  players,
-  matches,
-  isPrint
-}: {
-  players: Player[];
-  matches: Match[];
-  isPrint?: boolean;
-}) {
-  const partnerships = useMemo(() => {
-    const list: {
-      p1Name: string;
-      p2Name: string;
-      played: number;
-      wins: number;
-      losses: number;
-      winRate: number;
-      setsFor: number;
-      setsAgainst: number;
-      rallyFor: number;
-      rallyAgainst: number;
-      rallyDiff: number;
-      synergyRating: number;
-    }[] = [];
-
-    const completedMatches = matches.filter(m => m.status === 'completed');
-
-    for (let i = 0; i < players.length; i++) {
-      for (let j = i + 1; j < players.length; j++) {
-        const p1 = players[i];
-        const p2 = players[j];
-
-        let played = 0;
-        let wins = 0;
-        let losses = 0;
-        let setsFor = 0;
-        let setsAgainst = 0;
-        let rallyFor = 0;
-        let rallyAgainst = 0;
-
-        completedMatches.forEach(m => {
-          const inTeam1 = (m.player1Id === p1.id && m.player1PartnerId === p2.id) || (m.player1Id === p2.id && m.player1PartnerId === p1.id);
-          const inTeam2 = (m.player2Id === p1.id && m.player2PartnerId === p2.id) || (m.player2Id === p2.id && m.player2PartnerId === p1.id);
-
-          if (inTeam1) {
-            played++;
-            const won = m.score1 > m.score2 || m.winnerId === m.player1Id || m.winnerId === m.player1PartnerId;
-            if (won) wins++; else losses++;
-            setsFor += m.score1;
-            setsAgainst += m.score2;
-
-            if (m.sets) {
-              m.sets.forEach(s => {
-                rallyFor += s.s1;
-                rallyAgainst += s.s2;
-              });
-            }
-          } else if (inTeam2) {
-            played++;
-            const won = m.score2 > m.score1 || m.winnerId === m.player2Id || m.winnerId === m.player2PartnerId;
-            if (won) wins++; else losses++;
-            setsFor += m.score2;
-            setsAgainst += m.score1;
-
-            if (m.sets) {
-              m.sets.forEach(s => {
-                rallyFor += s.s2;
-                rallyAgainst += s.s1;
-              });
-            }
-          }
-        });
-
-        if (played > 0) {
-          const winRate = Math.round((wins / played) * 100);
-          const rallyDiff = rallyFor - rallyAgainst;
-          const synergyRating = Math.min(100, Math.max(10, Math.round(winRate * 0.7 + (rallyDiff > 0 ? Math.min(30, rallyDiff * 2) : 0))));
-
-          list.push({
-            p1Name: p1.name,
-            p2Name: p2.name,
-            played,
-            wins,
-            losses,
-            winRate,
-            setsFor,
-            setsAgainst,
-            rallyFor,
-            rallyAgainst,
-            rallyDiff,
-            synergyRating
-          });
-        }
-      }
-    }
-
-    return list.sort((a, b) => {
-      if (b.wins !== a.wins) return b.wins - a.wins;
-      if (b.winRate !== a.winRate) return b.winRate - a.winRate;
-      if (b.rallyDiff !== a.rallyDiff) return b.rallyDiff - a.rallyDiff;
-      return b.played - a.played;
-    });
-  }, [players, matches]);
-
-  if (partnerships.length === 0) return null;
-
-  const topDuo = partnerships[0];
-
-  return (
-    <div className={cn("rounded-3xl border p-4 sm:p-6 space-y-4 transition-colors", isPrint ? "bg-white border-gray-200 text-black" : "bg-[#151619] border-[#2A2B2F] text-white")}>
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b pb-3 border-gray-200 dark:border-[#2A2B2F]">
-        <div>
-          <h3 className="text-sm sm:text-base font-black italic uppercase tracking-tight flex items-center gap-2 text-[#F27D26]">
-            <Users size={18} /> সেরা ডাবলস পার্টনারশিপ অ্যানালিটিক্স (Partnership Synergy Matrix)
-          </h3>
-          <p className="text-[11px] text-[#8E9299] mt-0.5">
-            কোন দুজন খেলোয়াড় একসাথে সবচেয়ে সফল জুটি গঠন করেছেন তা বাছাইয়ের তালিকা
-          </p>
-        </div>
-        {topDuo && (
-          <div className="bg-[#F27D26]/10 border border-[#F27D26]/30 px-3 py-1.5 rounded-xl flex items-center gap-2 shrink-0">
-            <Sparkles size={16} className="text-[#F27D26]" />
-            <div className="text-xs">
-              <span className="text-[#8E9299] text-[9px] uppercase font-mono block">Recommended Top Duo</span>
-              <span className="font-black text-[#F27D26]">{topDuo.p1Name} + {topDuo.p2Name}</span>
-              <span className="text-[10px] text-emerald-400 font-bold ml-1.5">({topDuo.winRate}% Wins)</span>
-            </div>
-          </div>
-        )}
-      </div>
-
-      <div className="overflow-x-auto">
-        <table className="w-full text-left border-collapse text-xs min-w-[650px]">
-          <thead>
-            <tr className={cn("border-b font-mono text-[10px] uppercase tracking-wider", isPrint ? "border-gray-300 text-gray-600 bg-gray-100" : "border-[#2A2B2F] text-[#8E9299] bg-[#0A0A0A]")}>
-              <th className="p-2.5">Rank</th>
-              <th className="p-2.5">Partnership Duo (জুটি)</th>
-              <th className="p-2.5 text-center">Played</th>
-              <th className="p-2.5 text-center">Wins</th>
-              <th className="p-2.5 text-center">Losses</th>
-              <th className="p-2.5 text-center">Win %</th>
-              <th className="p-2.5 text-center">Rally Diff</th>
-              <th className="p-2.5 text-center">Synergy Score</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-gray-200 dark:divide-[#2A2B2F]">
-            {partnerships.map((p, idx) => (
-              <tr key={idx} className={cn(idx === 0 ? "bg-[#F27D26]/5 font-bold" : "hover:bg-white/[0.02]")}>
-                <td className="p-2.5 font-mono text-[#8E9299]">#{idx + 1}</td>
-                <td className="p-2.5 font-bold text-[#F27D26] flex items-center gap-1.5">
-                  {idx === 0 && <Award size={14} className="text-amber-400 shrink-0" />}
-                  <span>{p.p1Name} + {p.p2Name}</span>
-                </td>
-                <td className="p-2.5 text-center font-mono">{p.played}</td>
-                <td className="p-2.5 text-center font-mono text-emerald-400 font-bold">{p.wins}</td>
-                <td className="p-2.5 text-center font-mono text-rose-400">{p.losses}</td>
-                <td className="p-2.5 text-center font-mono font-bold">
-                  <span className={cn("px-1.5 py-0.5 rounded text-[10px]", p.winRate >= 75 ? "bg-emerald-500/20 text-emerald-400" : p.winRate >= 50 ? "bg-blue-500/20 text-blue-400" : "bg-zinc-800 text-zinc-400")}>
-                    {p.winRate}%
-                  </span>
-                </td>
-                <td className={cn("p-2.5 text-center font-mono font-bold", p.rallyDiff > 0 ? "text-emerald-400" : p.rallyDiff < 0 ? "text-rose-400" : "text-zinc-400")}>
-                  {p.rallyDiff > 0 ? `+${p.rallyDiff}` : p.rallyDiff}
-                </td>
-                <td className="p-2.5 text-center font-mono">
-                  <div className="flex items-center justify-center gap-1.5">
-                    <div className="w-12 bg-gray-200 dark:bg-zinc-800 rounded-full h-1.5 overflow-hidden">
-                      <div className="bg-[#F27D26] h-full rounded-full" style={{ width: `${p.synergyRating}%` }} />
-                    </div>
-                    <span className="text-[10px] font-bold text-amber-400">{p.synergyRating}/100</span>
-                  </div>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
       </div>
     </div>
   );
@@ -10091,864 +11409,6 @@ function PreRegisteredPlayersView({ user, syncToCloud, showConfirm, isSyncing }:
           </div>
         </div>
       </div>
-    </div>
-  );
-}
-
-function StandingsView({ tournament, players, matches, onPlayerClick }: { tournament: Tournament; players: Player[]; matches: Match[]; onPlayerClick: (playerId: number) => void }) {
-  const [themeMode, setThemeMode] = useState<'epic' | 'print'>('epic');
-  const [isCapturing, setIsCapturing] = useState(false);
-  const standingsRef = useRef<HTMLDivElement>(null);
-
-  // Player subset filter state
-  const [selectedPlayerIds, setSelectedPlayerIds] = useState<number[]>([]);
-  const [isFilterActive, setIsFilterActive] = useState<boolean>(false);
-  const [filterScope, setFilterScope] = useState<'h2h' | 'overall'>('h2h');
-  const [showFilterModal, setShowFilterModal] = useState<boolean>(false);
-  const [tempSelectedIds, setTempSelectedIds] = useState<number[]>([]);
-  const [playerSearchQuery, setPlayerSearchQuery] = useState('');
-
-  const pointMode = tournament?.pointCalculationMode ?? 'fixed_match';
-  const pointsWin = tournament?.pointsPerWin ?? 2;
-  const pointsLoss = tournament?.pointsPerLoss ?? 1;
-  const pointsDraw = tournament?.pointsPerDraw ?? 0;
-  const pointsForfeit = tournament?.pointsPerForfeit ?? 0;
-  const pointsPerSetWon = tournament?.pointsPerSetWon ?? 1;
-  const winBonusPoints = tournament?.winBonusPoints ?? 0;
-  const tieBreakerRule = tournament?.tieBreakerRule ?? 'h2h_first';
-
-  // Effective players and matches based on filter
-  const effectivePlayers = useMemo(() => {
-    if (isFilterActive && selectedPlayerIds.length > 0) {
-      return players.filter(p => p.id && selectedPlayerIds.includes(p.id));
-    }
-    return players;
-  }, [players, isFilterActive, selectedPlayerIds]);
-
-  const effectiveMatches = useMemo(() => {
-    if (isFilterActive && filterScope === 'h2h' && selectedPlayerIds.length > 0) {
-      return matches.filter(m => 
-        m.player1Id && m.player2Id && 
-        selectedPlayerIds.includes(m.player1Id) && 
-        selectedPlayerIds.includes(m.player2Id)
-      );
-    }
-    return matches;
-  }, [matches, isFilterActive, filterScope, selectedPlayerIds]);
-
-  const openFilterModal = () => {
-    setTempSelectedIds(selectedPlayerIds.length > 0 ? selectedPlayerIds : players.map(p => p.id!).filter(Boolean));
-    setShowFilterModal(true);
-  };
-
-  const applyPlayerFilter = () => {
-    if (tempSelectedIds.length === 0 || tempSelectedIds.length === players.length) {
-      if (tempSelectedIds.length === 0) {
-        setIsFilterActive(false);
-        setSelectedPlayerIds([]);
-      } else {
-        setIsFilterActive(false);
-        setSelectedPlayerIds(tempSelectedIds);
-      }
-    } else {
-      setSelectedPlayerIds(tempSelectedIds);
-      setIsFilterActive(true);
-    }
-    setShowFilterModal(false);
-  };
-
-  // Calculate standings
-  const computedStatsList = effectivePlayers.map(p => {
-    const playerMatches = effectiveMatches.filter(m => {
-      if (m.status !== 'completed') return false;
-      return m.player1Id === p.id || m.player1PartnerId === p.id || m.player2Id === p.id || m.player2PartnerId === p.id;
-    });
-
-    const isPlayerInTeam1 = (m: Match) => m.player1Id === p.id || m.player1PartnerId === p.id;
-
-    const wins = playerMatches.filter(m => {
-      const team1Won = m.score1 > m.score2 || m.winnerId === m.player1Id || m.winnerId === m.player1PartnerId;
-      const team2Won = m.score2 > m.score1 || m.winnerId === m.player2Id || m.winnerId === m.player2PartnerId;
-      return (isPlayerInTeam1(m) && team1Won) || (!isPlayerInTeam1(m) && team2Won);
-    }).length;
-
-    const normalLosses = playerMatches.filter(m => {
-      if (m.isForfeit) return false;
-      const team1Won = m.score1 > m.score2 || m.winnerId === m.player1Id || m.winnerId === m.player1PartnerId;
-      const team2Won = m.score2 > m.score1 || m.winnerId === m.player2Id || m.winnerId === m.player2PartnerId;
-      return (isPlayerInTeam1(m) && team2Won) || (!isPlayerInTeam1(m) && team1Won);
-    }).length;
-
-    const forfeitLosses = playerMatches.filter(m => {
-      if (!m.isForfeit) return false;
-      const team1Won = m.score1 > m.score2 || m.winnerId === m.player1Id || m.winnerId === m.player1PartnerId;
-      const team2Won = m.score2 > m.score1 || m.winnerId === m.player2Id || m.winnerId === m.player2PartnerId;
-      return (isPlayerInTeam1(m) && team2Won) || (!isPlayerInTeam1(m) && team1Won);
-    }).length;
-
-    const draws = playerMatches.filter(m => m.winnerId === null && m.score1 === m.score2).length;
-    const pointsFor = playerMatches.reduce((acc, m) => acc + (isPlayerInTeam1(m) ? m.score1 : m.score2), 0);
-    const pointsAgainst = playerMatches.reduce((acc, m) => acc + (isPlayerInTeam1(m) ? m.score2 : m.score1), 0);
-
-    // Calculate rally points
-    let rallyPointsFor = 0;
-    let rallyPointsAgainst = 0;
-    playerMatches.forEach(m => {
-      if (m.sets && m.sets.length > 0) {
-        m.sets.forEach(s => {
-          if (isPlayerInTeam1(m)) {
-            rallyPointsFor += s.s1;
-            rallyPointsAgainst += s.s2;
-          } else {
-            rallyPointsFor += s.s2;
-            rallyPointsAgainst += s.s1;
-          }
-        });
-      } else {
-        // Fallback for legacy or forfeit matches
-        if (isPlayerInTeam1(m)) {
-          rallyPointsFor += m.score1 * 11;
-          rallyPointsAgainst += m.score2 * 11;
-        } else {
-          rallyPointsFor += m.score2 * 11;
-          rallyPointsAgainst += m.score1 * 11;
-        }
-      }
-    });
-    
-    // Get last 5 matches form
-    const last5 = playerMatches
-      .sort((a, b) => (b.playedAt || b.lastUpdated || 0) - (a.playedAt || a.lastUpdated || 0))
-      .slice(0, 5)
-      .map(m => {
-        const team1Won = m.score1 > m.score2 || m.winnerId === m.player1Id || m.winnerId === m.player1PartnerId;
-        const team2Won = m.score2 > m.score1 || m.winnerId === m.player2Id || m.winnerId === m.player2PartnerId;
-        if ((isPlayerInTeam1(m) && team1Won) || (!isPlayerInTeam1(m) && team2Won)) return 'W';
-        if (m.winnerId === null && m.score1 === m.score2) return 'D';
-        return 'L';
-      })
-      .reverse();
-
-    let score = 0;
-    if (pointMode === 'sets_won') {
-      score = (pointsFor * pointsPerSetWon) + (wins * winBonusPoints) + (forfeitLosses * pointsForfeit);
-    } else {
-      score = (wins * pointsWin) + (normalLosses * pointsLoss) + (draws * pointsDraw) + (forfeitLosses * pointsForfeit);
-    }
-
-    return {
-      id: p.id,
-      name: p.name,
-      played: playerMatches.length,
-      wins,
-      losses: normalLosses + forfeitLosses,
-      normalLosses,
-      forfeitLosses,
-      pointsDiff: pointsFor - pointsAgainst,
-      pointsFor,
-      pointsAgainst,
-      rallyPointsFor,
-      rallyPointsAgainst,
-      rallyPointsDiff: rallyPointsFor - rallyPointsAgainst,
-      score,
-      last5
-    };
-  });
-
-  const stats = [...computedStatsList].sort((a, b) => {
-    if (b.wins !== a.wins) return b.wins - a.wins;
-    if (b.score !== a.score) return b.score - a.score;
-    if (b.pointsDiff !== a.pointsDiff) return b.pointsDiff - a.pointsDiff;
-    
-    // Count how many are tied on wins, score, pointsDiff
-    const tiedCount = computedStatsList.filter(p => p.wins === a.wins && p.score === a.score && p.pointsDiff === a.pointsDiff).length;
-    
-    if (tieBreakerRule === 'h2h_first' && tiedCount === 2) {
-      // 1. Head-to-Head tie breaker (only for exactly 2-way ties if enabled)
-      const directMatches = effectiveMatches.filter(m => 
-        m.status === 'completed' && 
-        ((m.player1Id === a.id && m.player2Id === b.id) || 
-         (m.player1Id === b.id && m.player2Id === a.id))
-      );
-      let aH2HWins = 0;
-      let bH2HWins = 0;
-      directMatches.forEach(m => {
-        if (m.winnerId === a.id) aH2HWins++;
-        else if (m.winnerId === b.id) bH2HWins++;
-      });
-      if (bH2HWins !== aH2HWins) return bH2HWins - aH2HWins;
-    }
-
-    // 2. Rally Points Difference (Ultimate tie breaker from raw match scores e.g. 11-9)
-    if (b.rallyPointsDiff !== a.rallyPointsDiff) return b.rallyPointsDiff - a.rallyPointsDiff;
-
-    // 3. Rally Points For
-    if (b.rallyPointsFor !== a.rallyPointsFor) return b.rallyPointsFor - a.rallyPointsFor;
-
-    // 4. Sets For
-    if (b.pointsFor !== a.pointsFor) return b.pointsFor - a.pointsFor;
-
-    // 5. Fewer Forfeits (Less forfeit losses is better)
-    if (a.forfeitLosses !== b.forfeitLosses) return a.forfeitLosses - b.forfeitLosses;
-
-    // 6. Alphabetical fallback
-    return a.name.localeCompare(b.name);
-  });
-
-  const getRankReasonText = (player: any) => {
-    const otherPlayers = stats.filter(p => p.name !== player.name);
-    
-    // 1. Check if anyone has the same wins
-    const tiedWins = otherPlayers.filter(p => p.wins === player.wins);
-    if (tiedWins.length === 0) {
-      return {
-        label: "একক জয় (Wins)",
-        desc: "সর্বোচ্চ জয়ের ভিত্তিতে র্যাংক নির্ধারিত হয়েছে।",
-        type: "wins",
-        style: isPrint ? "text-green-700 bg-green-50 border-green-200" : "text-green-500 bg-green-500/10 border-green-500/20"
-      };
-    }
-
-    // 2. Check if anyone has the same wins AND same score
-    const tiedScore = tiedWins.filter(p => p.score === player.score);
-    if (tiedScore.length === 0) {
-      return {
-        label: "ম্যাচ পয়েন্ট (Score)",
-        desc: `জয় সমান হওয়ায় ম্যাচ পয়েন্ট (জিতলে ${pointsWin}, হারলে ${pointsLoss}, ড্র ${pointsDraw}) দিয়ে টাই ব্রেক হয়েছে।`,
-        type: "score",
-        style: isPrint ? "text-blue-700 bg-blue-50 border-blue-200" : "text-blue-500 bg-blue-500/10 border-blue-500/20"
-      };
-    }
-
-    // 3. Check if anyone has the same wins, score, AND set diff
-    const tiedDiff = tiedScore.filter(p => p.pointsDiff === player.pointsDiff);
-    if (tiedDiff.length === 0) {
-      return {
-        label: "সেট ব্যবধান (Set Diff)",
-        desc: "জয় ও পয়েন্ট সমান হওয়ায় সেট পয়েন্টের ব্যবধান (সেট জয় - সেট পরাজয়) দিয়ে টাই ব্রেক হয়েছে।",
-        type: "diff",
-        style: isPrint ? "text-amber-700 bg-amber-50 border-amber-200" : "text-amber-500 bg-amber-500/10 border-[#F27D26]/20 text-[#F27D26]"
-      };
-    }
-
-    // 4. Check if H2H broke the tie among those tied on wins, score, and set diff (Only if H2H First is active)
-    const tiedCount = tiedDiff.length + 1;
-    let hasH2Hdifference = false;
-    let h2hTiedPlayers = [];
-    
-    if (tieBreakerRule === 'h2h_first' && tiedCount === 2) {
-      for (const other of tiedDiff) {
-        const directMatches = matches.filter(m => 
-          m.status === 'completed' && 
-          ((m.player1Id === player.id && m.player2Id === other.id) || 
-           (m.player1Id === other.id && m.player2Id === player.id))
-        );
-        let playerWins = 0;
-        let otherWins = 0;
-        directMatches.forEach(m => {
-          if (m.winnerId === player.id) playerWins++;
-          else if (m.winnerId === other.id) otherWins++;
-        });
-        if (playerWins !== otherWins) {
-          hasH2Hdifference = true;
-        } else {
-          h2hTiedPlayers.push(other);
-        }
-      }
-    }
-
-    if (tieBreakerRule === 'h2h_first' && tiedCount === 2 && hasH2Hdifference && h2hTiedPlayers.length === 0) {
-      return {
-        label: "হেড-টু-হেড (H2H)",
-        desc: "জয়, ম্যাচ পয়েন্ট ও সেট ব্যবধান সমান হওয়ায় সরাসরি লড়াইয়ের (Head-to-Head) ফলাফলে টাই ব্রেক হয়েছে।",
-        type: "h2h",
-        style: isPrint ? "text-indigo-700 bg-indigo-50 border-indigo-200" : "text-indigo-400 bg-indigo-500/10 border-indigo-500/20"
-      };
-    }
-
-    // 5. Check if Rally Points Difference broke the tie
-    const tiedRallyDiff = tiedDiff.filter(p => p.rallyPointsDiff === player.rallyPointsDiff);
-    if (tiedRallyDiff.length === 0) {
-      return {
-        label: "র‍্যালি ব্যবধান (Rally Diff)",
-        desc: "সেট ব্যবধান ও সরাসরি লড়াই সমান হওয়ায় সব ম্যাচের গেম পয়েন্ট ব্যবধান (পয়েন্ট স্কোর - পয়েন্ট কনসিডেড) দিয়ে টাই ব্রেক হয়েছে।",
-        type: "rallyDiff",
-        style: isPrint ? "text-teal-700 bg-teal-50 border-teal-200" : "text-teal-400 bg-teal-500/10 border-teal-500/20"
-      };
-    }
-
-    // 6. Check if Rally Points For broke the tie
-    const tiedRallyPF = tiedRallyDiff.filter(p => p.rallyPointsFor === player.rallyPointsFor);
-    if (tiedRallyPF.length === 0) {
-      return {
-        label: "সর্বোচ্চ র‍্যালি পয়েন্ট (Rally PF)",
-        desc: "র‍্যালি পয়েন্টের ব্যবধানও সমান হওয়ায় সর্বমোট অর্জিত গেম পয়েন্টের (Rally Points For) ভিত্তিতে টাই ব্রেক হয়েছে।",
-        type: "rallyPF",
-        style: isPrint ? "text-purple-700 bg-purple-50 border-purple-200" : "text-purple-400 bg-purple-500/10 border-purple-500/20"
-      };
-    }
-
-    // 7. Check if Sets For broke the tie
-    const tiedSF = tiedRallyPF.filter(p => p.pointsFor === player.pointsFor);
-    if (tiedSF.length === 0) {
-      return {
-        label: "সর্বোচ্চ সেট জয় (SF)",
-        desc: "জয়, পয়েন্ট, র‍্যালি স্কোর সমান থাকায় মোট সেট জয়ের (Sets For) ভিত্তিতে টাই ব্রেক হয়েছে।",
-        type: "pf",
-        style: isPrint ? "text-pink-700 bg-pink-50 border-pink-200" : "text-pink-400 bg-pink-500/10 border-pink-500/20"
-      };
-    }
-
-    // 8. Check if Forfeits broke the tie
-    const tiedForfeits = tiedSF.filter(p => p.forfeitLosses === player.forfeitLosses);
-    if (tiedForfeits.length === 0) {
-      return {
-        label: "কম ওয়াকওভার (Forfeits)",
-        desc: "সকল প্রধান টাই-ব্রেকার সমান হওয়ায় কম ওয়াকওভার/ফাইন পরাজয়ের ভিত্তিতে র্যাংক নির্ধারিত হয়েছে।",
-        type: "forfeits",
-        style: isPrint ? "text-rose-700 bg-rose-50 border-rose-200" : "text-rose-400 bg-rose-500/10 border-rose-500/20"
-      };
-    }
-
-    // 9. Fallback: Alphabetical
-    return {
-      label: "বর্ণানুক্রমিক (Alphabetical)",
-      desc: "সকল টাই-ব্রেকার সমান হওয়ায় নামের আদ্যক্ষরের ভিত্তিতে র্যাংক নির্ধারিত হয়েছে।",
-      type: "alpha",
-      style: isPrint ? "text-gray-700 bg-gray-50 border-gray-200" : "text-[#8E9299] bg-[#151619] border-[#2A2B2F]"
-    };
-  };
-
-  const handlePrint = () => {
-    const isInIframe = window.self !== window.top;
-    if (isInIframe) {
-      alert("Print might be blocked in the preview. If nothing happens, please use the 'OPEN IN NEW TAB' button.");
-    }
-    const originalTheme = themeMode;
-    setThemeMode('print');
-    setTimeout(() => {
-      window.focus();
-      window.print();
-      setTimeout(() => setThemeMode(originalTheme), 500);
-    }, 150);
-  };
-
-  const handleShare = async (action: 'share' | 'download' | 'copy' = 'share') => {
-    if (!standingsRef.current) return;
-    
-    if (action === 'copy') {
-      try {
-        const item = new ClipboardItem({
-          'image/png': (async () => {
-            setIsCapturing(true);
-            try {
-              await new Promise(resolve => setTimeout(resolve, 150));
-              const blob = await toBlob(standingsRef.current!, {
-                backgroundColor: themeMode === 'epic' ? '#0A0A0A' : '#FFFFFF',
-                pixelRatio: 2,
-                style: {
-                  padding: '40px',
-                  borderRadius: '0px'
-                }
-              });
-              if (!blob) throw new Error('Failed to generate image');
-              return blob;
-            } finally {
-              setIsCapturing(false);
-            }
-          })()
-        });
-
-        await navigator.clipboard.write([item]);
-        alert('Standings copied to clipboard!');
-        return;
-      } catch (err) {
-        console.error('Clipboard error:', err);
-        setIsCapturing(true);
-        try {
-          await new Promise(resolve => setTimeout(resolve, 150));
-          const blob = await toBlob(standingsRef.current, {
-            backgroundColor: themeMode === 'epic' ? '#0A0A0A' : '#FFFFFF',
-            pixelRatio: 2,
-            style: {
-              padding: '40px',
-              borderRadius: '0px'
-            }
-          });
-          if (blob) {
-            await navigator.clipboard.write([
-              new ClipboardItem({ 'image/png': blob })
-            ]);
-            alert('Standings copied to clipboard!');
-            return;
-          }
-        } catch (retryErr) {
-          console.error('Retry clipboard error:', retryErr);
-          alert('Failed to copy to clipboard. Please use the SAVE button instead.');
-        } finally {
-          setIsCapturing(false);
-        }
-        return;
-      }
-    }
-
-    setIsCapturing(true);
-    try {
-      await new Promise(resolve => setTimeout(resolve, 150));
-      
-      const blob = await toBlob(standingsRef.current, {
-        backgroundColor: themeMode === 'epic' ? '#0A0A0A' : '#FFFFFF',
-        pixelRatio: 2,
-        style: {
-          padding: '40px',
-          borderRadius: '0px'
-        }
-      });
-
-      if (blob) {
-        const fileName = `${tournament.name.replace(/\s+/g, '_')}-standings.png`;
-        const file = new File([blob], fileName, { type: 'image/png' });
-        
-        if (action === 'download') {
-          const url = URL.createObjectURL(blob);
-          const link = document.createElement('a');
-          link.href = url;
-          link.download = fileName;
-          link.click();
-          URL.revokeObjectURL(url);
-          alert('High-quality standings downloaded!');
-        } else {
-          try {
-            if (navigator.share && navigator.canShare?.({ files: [file] })) {
-              await navigator.share({
-                files: [file],
-                title: `${tournament.name} - Standings`,
-                text: `Current standings for ${tournament.name}`
-              });
-            } else {
-              throw new Error('Share not supported');
-            }
-          } catch (shareErr: any) {
-            const url = URL.createObjectURL(blob);
-            const link = document.createElement('a');
-            link.href = url;
-            link.download = fileName;
-            link.click();
-            URL.revokeObjectURL(url);
-            
-            if (shareErr.name === 'NotAllowedError') {
-              alert('Sharing blocked by browser. Standings downloaded instead.');
-            } else {
-              alert('Standings downloaded!');
-            }
-          }
-        }
-      }
-    } catch (error) {
-      console.error('Error capturing standings:', error);
-      alert('Failed to capture standings.');
-    } finally {
-      setIsCapturing(false);
-    }
-  };
-
-  const isPrint = themeMode === 'print';
-
-  return (
-    <div className="space-y-4 print-area">
-      <div className="flex flex-col sm:flex-row justify-between items-center gap-4 no-print">
-        <div className="flex bg-[#151619] p-1 rounded-lg border border-[#2A2B2F]">
-          <button
-            onClick={() => setThemeMode('epic')}
-            className={cn(
-              "px-4 py-1.5 text-[10px] font-bold uppercase tracking-widest rounded transition-all flex items-center gap-2",
-              themeMode === 'epic' ? "bg-[#F27D26] text-white shadow-lg shadow-[#F27D26]/20" : "text-[#8E9299] hover:text-white"
-            )}
-          >
-            <Zap size={14} /> EPIC
-          </button>
-          <button
-            onClick={() => setThemeMode('print')}
-            className={cn(
-              "px-4 py-1.5 text-[10px] font-bold uppercase tracking-widest rounded transition-all flex items-center gap-2",
-              themeMode === 'print' ? "bg-white text-black shadow-lg shadow-white/20" : "text-[#8E9299] hover:text-white"
-            )}
-          >
-            <Printer size={14} /> PRINT-FRIENDLY
-          </button>
-        </div>
-
-        <div className="flex flex-wrap gap-2">
-          <button 
-            onClick={openFilterModal}
-            className={cn(
-              "h-10 px-4 rounded-lg font-bold text-[10px] uppercase tracking-widest flex items-center gap-2 border transition-all",
-              isFilterActive 
-                ? "bg-[#F27D26] text-white border-[#F27D26] shadow-lg shadow-[#F27D26]/20" 
-                : "bg-[#2A2B2F] text-white hover:bg-[#3A3B3F] border-[#3A3B3F]"
-            )}
-            title="কম্পিটিশনে যাওয়া খেলোয়াড় ফিল্টার করতে ক্লিক করুন"
-          >
-            <Filter size={14} className={isFilterActive ? "animate-pulse" : "text-[#F27D26]"} />
-            {isFilterActive 
-              ? `ফিল্টার: ${selectedPlayerIds.length}/${players.length} জন` 
-              : `খেলোয়াড় ফিল্টার (${players.length})`}
-          </button>
-
-          <button 
-            onClick={() => window.open(window.location.href, '_blank')}
-            className="h-10 px-4 rounded-lg bg-[#2A2B2F] text-white hover:bg-[#3A3B3F] font-bold text-[10px] uppercase tracking-widest flex items-center gap-2 border border-[#3A3B3F] transition-all"
-            title="Open in new tab for better printing"
-          >
-            <ExternalLink size={14} /> NEW TAB
-          </button>
-          <Button variant="secondary" onClick={handlePrint} className="gap-2 h-10">
-            <Printer size={16} /> PRINT
-          </Button>
-          
-          <div className="flex bg-[#151619] p-1 rounded-lg border border-[#2A2B2F]">
-            <button
-              onClick={() => handleShare('share')}
-              disabled={isCapturing}
-              className={cn(
-                "px-3 py-1.5 text-[10px] font-bold uppercase tracking-widest rounded transition-all flex items-center gap-2",
-                "text-[#8E9299] hover:text-white hover:bg-[#2A2B2F]"
-              )}
-            >
-              <Share2 size={14} /> SHARE
-            </button>
-            <button
-              onClick={() => handleShare('download')}
-              disabled={isCapturing}
-              className={cn(
-                "px-3 py-1.5 text-[10px] font-bold uppercase tracking-widest rounded transition-all flex items-center gap-2",
-                "text-[#8E9299] hover:text-white hover:bg-[#2A2B2F]"
-              )}
-            >
-              <Download size={14} /> SAVE
-            </button>
-            <button
-              onClick={() => handleShare('copy')}
-              disabled={isCapturing}
-              className={cn(
-                "px-3 py-1.5 text-[10px] font-bold uppercase tracking-widest rounded transition-all flex items-center gap-2",
-                "text-[#8E9299] hover:text-white hover:bg-[#2A2B2F]"
-              )}
-            >
-              <CheckSquare size={14} /> COPY
-            </button>
-          </div>
-        </div>
-      </div>
-
-      {/* Active Filter Banner */}
-      {isFilterActive && selectedPlayerIds.length > 0 && (
-        <div className="no-print bg-[#F27D26]/10 border border-[#F27D26]/30 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-in fade-in duration-200">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-[#F27D26]/20 text-[#F27D26] flex items-center justify-center font-bold shrink-0">
-              <Filter size={20} />
-            </div>
-            <div>
-              <div className="flex items-center gap-2 flex-wrap">
-                <p className="text-xs font-bold text-white">
-                  ফিল্টারকৃত ফিল্ড অবস্থান ({effectivePlayers.length} জন খেলোয়াড়)
-                </p>
-                <span className="text-[10px] px-2 py-0.5 rounded-full bg-[#F27D26] text-white font-mono font-bold">
-                  {filterScope === 'h2h' ? 'সরাসরি নিজেদের ম্যাচ (H2H Table)' : 'সকল টুর্নামেন্ট ম্যাচের ওভারঅল স্কোর'}
-                </span>
-              </div>
-              <p className="text-[11px] text-[#8E9299] mt-0.5">
-                {filterScope === 'h2h'
-                  ? 'কেবলমাত্র নির্বাচিত খেলোয়াড়দের নিজেদের মধ্যবর্তী খেলার পয়েন্ট হিসাব করে পয়েন্ট টেবিল তৈরি করা হয়েছে।'
-                  : 'টুর্নামেন্টের সকল খেলার মোট পয়েন্টের ভিত্তিতে নির্বাচিতদের বর্তমান র্যাংক রি-অর্ডার করা হয়েছে।'}
-              </p>
-            </div>
-          </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              onClick={() => setFilterScope(filterScope === 'h2h' ? 'overall' : 'h2h')}
-              className="px-3 py-1.5 rounded-lg bg-[#2A2B2F] hover:bg-[#3A3B3F] text-xs font-bold text-white border border-[#3A3B3F] transition-all"
-            >
-              {filterScope === 'h2h' ? 'ওভারঅল স্কোর দেখুন' : 'নিজেদের H2H টেবিল দেখুন'}
-            </button>
-            <button
-              onClick={openFilterModal}
-              className="px-3 py-1.5 rounded-lg bg-[#2A2B2F] hover:bg-[#3A3B3F] text-xs font-bold text-white border border-[#3A3B3F] transition-all"
-            >
-              পরিবর্তন
-            </button>
-            <button
-              onClick={() => {
-                setIsFilterActive(false);
-                setSelectedPlayerIds([]);
-              }}
-              className="p-1.5 rounded-lg bg-rose-500/20 text-rose-400 hover:bg-rose-500/30 transition-all"
-              title="ফিল্টার বন্ধ করুন"
-            >
-              <X size={16} />
-            </button>
-          </div>
-        </div>
-      )}
-
-      <CaptureModal isCapturing={isCapturing} />
-
-      <div ref={standingsRef} className={cn(
-        "space-y-6 transition-colors duration-500",
-        isPrint ? "bg-white text-black p-8 rounded-3xl border border-gray-200" : ""
-      )}>
-        {isPrint && (
-          <div className="border-b-2 border-black pb-4">
-            <h2 className="text-3xl font-black uppercase italic tracking-tighter text-black leading-none mb-2">
-              {tournament.name}
-            </h2>
-            <p className="text-xs font-mono text-gray-500 uppercase tracking-[0.5em]">
-              Tournament Standings {isFilterActive ? `(Filtered Sub-Group: ${effectivePlayers.length} Players)` : ''} • {format(new Date(), 'MMM d, yyyy')}
-            </p>
-          </div>
-        )}
-
-        {/* Standings Table Card */}
-        <div className={cn(
-          "rounded-3xl border overflow-hidden transition-colors duration-500",
-          isPrint ? "bg-white border-gray-200 text-black" : "bg-[#151619] border-[#2A2B2F]"
-        )}>
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse min-w-[800px]">
-              <thead>
-                <tr className={cn(
-                  "border-b transition-colors",
-                  isPrint ? "bg-gray-100 border-black" : "bg-[#0A0A0A] border-[#2A2B2F]"
-                )}>
-                  <th className={cn("p-4 text-[10px] font-mono uppercase tracking-widest", isPrint ? "text-gray-600" : "text-[#8E9299]")}>Rank</th>
-                  <th className={cn("p-4 text-[10px] font-mono uppercase tracking-widest", isPrint ? "text-gray-600" : "text-[#8E9299]")}>Player</th>
-                  <th className={cn("p-4 text-[10px] font-mono uppercase tracking-widest text-center", isPrint ? "text-gray-600" : "text-[#8E9299]")} title="Played">P</th>
-                  <th className={cn("p-4 text-[10px] font-mono uppercase tracking-widest text-center", isPrint ? "text-gray-600" : "text-[#8E9299]")} title="Wins">W</th>
-                  <th className={cn("p-4 text-[10px] font-mono uppercase tracking-widest text-center", isPrint ? "text-gray-600" : "text-[#8E9299]")} title="Losses">L</th>
-                  <th className={cn("p-4 text-[10px] font-mono uppercase tracking-widest text-center", isPrint ? "text-gray-600" : "text-[#8E9299]")} title="Match Points">MP</th>
-                  <th className={cn("p-4 text-[10px] font-mono uppercase tracking-widest text-center", isPrint ? "text-gray-600" : "text-[#8E9299]")} title="Set Difference">SD</th>
-                  <th className={cn("p-4 text-[10px] font-mono uppercase tracking-widest text-center", isPrint ? "text-gray-600" : "text-[#8E9299]")} title="Rally Points Difference">RPD</th>
-                  <th className={cn("p-4 text-[10px] font-mono uppercase tracking-widest text-center", isPrint ? "text-gray-600" : "text-[#8E9299]")} title="Rally Points Scored">RPS</th>
-                </tr>
-              </thead>
-              <tbody>
-                {stats.map((s, i) => (
-                  <tr key={s.name} className={cn(
-                    "border-b transition-colors",
-                    isPrint ? "border-gray-200 hover:bg-gray-50" : "border-[#2A2B2F] hover:bg-white/[0.02]"
-                  )}>
-                    <td className={cn("p-4 font-mono font-bold", isPrint ? "text-gray-500" : "text-[#8E9299]")}>#{i + 1}</td>
-                    <td className="p-4 font-medium">
-                      <button 
-                        onClick={() => s.id && onPlayerClick(s.id)}
-                        className={cn(
-                          "transition-colors text-left font-bold",
-                          isPrint ? "text-black hover:underline" : "text-[#F27D26] hover:underline"
-                        )}
-                      >
-                        {s.name}
-                      </button>
-                    </td>
-                    <td className={cn("p-4 text-center font-mono", isPrint ? "text-black" : "text-white")}>{s.played}</td>
-                    <td className={cn("p-4 text-center font-mono font-bold", isPrint ? "text-black" : "text-green-500")}>{s.wins}</td>
-                    <td className={cn("p-4 text-center font-mono", isPrint ? "text-black" : "text-red-500")}>{s.losses}</td>
-                    <td className={cn("p-4 text-center font-mono font-bold", isPrint ? "text-black" : "text-[#F27D26]")}>{s.score}</td>
-                    <td className={cn("p-4 text-center font-mono", isPrint ? "text-black" : "text-amber-500")}>{s.pointsDiff > 0 ? `+${s.pointsDiff}` : s.pointsDiff}</td>
-                    <td className={cn("p-4 text-center font-mono", isPrint ? "text-black" : "text-teal-400")}>{s.rallyPointsDiff > 0 ? `+${s.rallyPointsDiff}` : s.rallyPointsDiff}</td>
-                    <td className={cn("p-4 text-center font-mono", isPrint ? "text-black" : "text-purple-400")}>{s.rallyPointsFor}</td>
-                  </tr>
-                ))}
-                {stats.length === 0 && (
-                  <tr>
-                    <td colSpan={9} className="p-8 text-center text-[#8E9299]">No data available.</td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
-
-          {/* Acronyms Legend Bar */}
-          <div className={cn(
-            "px-6 py-3 text-[11px] border-t flex flex-wrap gap-x-6 gap-y-2 font-mono justify-center sm:justify-start",
-            isPrint ? "border-gray-200 text-gray-600 bg-gray-50" : "border-[#2A2B2F] text-[#8E9299] bg-[#0A0A0A]/50"
-          )}>
-            <span><strong className={isPrint ? "text-black font-bold" : "text-white font-bold"}>P</strong>: Played</span>
-            <span><strong className="text-green-500 font-bold">W</strong>: Wins</span>
-            <span><strong className="text-red-500 font-bold">L</strong>: Losses</span>
-            <span><strong className="text-[#F27D26] font-bold">MP</strong>: Match Points</span>
-            <span><strong className="text-amber-500 font-bold">SD</strong>: Set Diff</span>
-            <span><strong className="text-teal-400 font-bold">RPD</strong>: Rally Points Diff</span>
-            <span><strong className="text-purple-400 font-bold">RPS</strong>: Rally Points Scored</span>
-          </div>
-        </div>
-
-        {/* Partnership Synergy Matrix Section */}
-        <PartnershipSynergySection players={effectivePlayers} matches={effectiveMatches} isPrint={isPrint} />
-
-        {isPrint && (
-          <div className="text-center pt-4 border-t border-gray-200">
-            <p className="text-[9px] font-mono text-gray-400 uppercase tracking-[0.3em]">Generated by Tournament Hero App</p>
-          </div>
-        )}
-      </div>
-
-      {/* Filter Modal Popup */}
-      {showFilterModal && (
-        <div className="fixed inset-0 bg-black/80 backdrop-blur-md flex items-center justify-center p-4 z-50 animate-in fade-in duration-200 no-print">
-          <div className="bg-[#151619] border border-[#2A2B2F] rounded-2xl p-6 max-w-lg w-full shadow-2xl space-y-5 max-h-[90vh] overflow-y-auto">
-            <div className="flex justify-between items-center pb-3 border-b border-[#2A2B2F]">
-              <div className="flex items-center gap-2.5">
-                <div className="p-2 rounded-xl bg-[#F27D26]/20 text-[#F27D26]">
-                  <Filter size={20} />
-                </div>
-                <div>
-                  <h3 className="text-base font-bold text-white">খেলোয়াড় ফিল্টার (Player Subset Filter)</h3>
-                  <p className="text-xs text-[#8E9299]">কম্পিটিশনে যাওয়া নির্দিষ্ট ৪/৫ জন খেলোয়াড়ের অবস্থান দেখুন</p>
-                </div>
-              </div>
-              <button 
-                onClick={() => setShowFilterModal(false)}
-                className="text-[#8E9299] hover:text-white p-1 rounded-lg hover:bg-[#2A2B2F] transition-all"
-              >
-                <X size={20} />
-              </button>
-            </div>
-
-            {/* Scope selection */}
-            <div className="space-y-2">
-              <label className="text-xs font-bold text-[#8E9299] uppercase tracking-wider block">পয়েন্ট হিসাবের পদ্ধতি (Calculation Method)</label>
-              <div className="grid grid-cols-1 gap-2">
-                <label className={cn(
-                  "flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition-all",
-                  filterScope === 'h2h' ? "bg-[#F27D26]/10 border-[#F27D26] text-white" : "bg-[#0A0A0A] border-[#2A2B2F] text-[#8E9299]"
-                )}>
-                  <input 
-                    type="radio" 
-                    name="filterScope" 
-                    checked={filterScope === 'h2h'} 
-                    onChange={() => setFilterScope('h2h')} 
-                    className="mt-1 accent-[#F27D26]"
-                  />
-                  <div>
-                    <p className="text-xs font-bold text-white">কেবল নিজেদের মধ্যকার ম্যাচ (Head-to-Head Subset Table)</p>
-                    <p className="text-[11px] text-[#8E9299] mt-0.5 leading-tight">
-                      নির্বাচিত খেলোয়াড়দের নিজেদের মধ্যবর্তী খেলা ম্যাচগুলোর পয়েন্ট দিয়ে কেবল ওদের র্যাংক তৈরি হবে।
-                    </p>
-                  </div>
-                </label>
-
-                <label className={cn(
-                  "flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition-all",
-                  filterScope === 'overall' ? "bg-[#F27D26]/10 border-[#F27D26] text-white" : "bg-[#0A0A0A] border-[#2A2B2F] text-[#8E9299]"
-                )}>
-                  <input 
-                    type="radio" 
-                    name="filterScope" 
-                    checked={filterScope === 'overall'} 
-                    onChange={() => setFilterScope('overall')} 
-                    className="mt-1 accent-[#F27D26]"
-                  />
-                  <div>
-                    <p className="text-xs font-bold text-white">টুর্নামেন্টের ওভারঅল পারফর্মেন্স (Overall Tournament Table)</p>
-                    <p className="text-[11px] text-[#8E9299] mt-0.5 leading-tight">
-                      পুরো টুর্নামেন্টে (১০ জন সহ) মোট অর্জিত পয়েন্ট ও জয়ের ওপর ভিত্তি করে নির্বাচিতদের র্যাংক রি-অর্ডার হবে।
-                    </p>
-                  </div>
-                </label>
-              </div>
-            </div>
-
-            {/* Selection controls */}
-            <div className="space-y-2.5">
-              <div className="flex justify-between items-center">
-                <label className="text-xs font-bold text-[#8E9299] uppercase tracking-wider">
-                  খেলোয়াড় নির্বাচন ({tempSelectedIds.length}/{players.length})
-                </label>
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setTempSelectedIds(players.map(p => p.id!).filter(Boolean))}
-                    className="text-[11px] text-[#F27D26] hover:underline font-medium"
-                  >
-                    সব সিলেক্ট
-                  </button>
-                  <span className="text-[#2A2B2F]">|</span>
-                  <button
-                    type="button"
-                    onClick={() => setTempSelectedIds([])}
-                    className="text-[11px] text-rose-400 hover:underline font-medium"
-                  >
-                    সব বাতিল
-                  </button>
-                </div>
-              </div>
-
-              {/* Search */}
-              <div className="relative">
-                <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-[#8E9299]" />
-                <input
-                  type="text"
-                  value={playerSearchQuery}
-                  onChange={e => setPlayerSearchQuery(e.target.value)}
-                  placeholder="খেলোয়াড়ের নাম খুঁজুন..."
-                  className="w-full bg-[#0A0A0A] border border-[#2A2B2F] rounded-xl pl-9 pr-3 py-2 text-xs text-white placeholder-[#8E9299]/60 focus:outline-none focus:border-[#F27D26]"
-                />
-              </div>
-
-              {/* Player list */}
-              <div className="bg-[#0A0A0A] border border-[#2A2B2F] rounded-xl p-2 max-h-52 overflow-y-auto space-y-1">
-                {players
-                  .filter(p => p.name.toLowerCase().includes(playerSearchQuery.toLowerCase()))
-                  .map(p => {
-                    const isChecked = tempSelectedIds.includes(p.id!);
-                    return (
-                      <label
-                        key={p.id}
-                        className={cn(
-                          "flex items-center justify-between p-2 rounded-lg cursor-pointer transition-all",
-                          isChecked ? "bg-[#151619] border border-[#F27D26]/40 text-white" : "hover:bg-[#151619] text-[#8E9299]"
-                        )}
-                      >
-                        <div className="flex items-center gap-2.5">
-                          <input
-                            type="checkbox"
-                            checked={isChecked}
-                            onChange={e => {
-                              if (e.target.checked) {
-                                setTempSelectedIds([...tempSelectedIds, p.id!]);
-                              } else {
-                                setTempSelectedIds(tempSelectedIds.filter(id => id !== p.id));
-                              }
-                            }}
-                            className="accent-[#F27D26] w-4 h-4 rounded"
-                          />
-                          <span className="text-xs font-bold text-white">{p.name}</span>
-                        </div>
-                        {isChecked && (
-                          <span className="text-[10px] px-2 py-0.5 rounded bg-[#F27D26]/20 text-[#F27D26] font-bold">
-                            সিলেক্টেড
-                          </span>
-                        )}
-                      </label>
-                    );
-                  })}
-              </div>
-            </div>
-
-            <div className="pt-2 flex gap-3">
-              <Button variant="secondary" className="flex-1" onClick={() => setShowFilterModal(false)}>
-                বাতিল
-              </Button>
-              <Button 
-                className="flex-1" 
-                onClick={applyPlayerFilter}
-              >
-                ফিল্টার প্রয়োগ করুন ({tempSelectedIds.length})
-              </Button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }
